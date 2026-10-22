@@ -1,5 +1,7 @@
 # CampusWatch Enterprise
 
+[![CI](https://github.com/Runnaway-coder/CAMPUS-WATCH/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Runnaway-coder/CAMPUS-WATCH/actions/workflows/ci.yml)
+
 **Current release: v1.1.0** — real network and endpoint telemetry ingestion for security operations. This rebuild removes the synthetic attack/demo workflow and its hard-coded incident generators. It provides a versioned event contract, local packet and authentication-log adapters, a bounded processing pipeline, persistent incident/audit records, a named-operator console, upstream SIEM/NDR/EDR ingestion, notification adapters, and a safety-gated Linux response adapter.
 
 v1.1.0 adds server-enforced **per-person roles** (viewer, analyst, responder, admin), **suppression rules** with optional expiry, a **campus identity map** (IP → owner, asset, location), conservative **MITRE ATT&CK** context for the built-in rules, and sign-in throttling. See [`CHANGELOG.md`](CHANGELOG.md).
@@ -17,8 +19,6 @@ This is production-oriented software, **not a certification that a deployment is
 | ATT&CK | Built-in detections carry a conservative tactic/technique mapping. Upstream NDR/EDR rules keep their own taxonomy. |
 | Hardening | Sign-in throttling (5 failures / 5 minutes → 5-minute lockout with `Retry-After`), constant-time token comparison, cross-platform test fixes, and a GitHub Actions workflow. |
 | Storage | Schema **v6** adds `suppressions` and `asset_identity`. Migration is additive and transactional. |
-
-The accurate event/presentation kit (deck, script, runbook, demo traffic generator) is in [`presentation/`](presentation/README.md). It supersedes the earlier v0.9 slide claims.
 
 ## Deployment model and cross-platform support
 

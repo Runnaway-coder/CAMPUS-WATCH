@@ -35,9 +35,6 @@ the application surface (API, console, configuration); the SQLite schema has its
 - **CI workflow** (`.github/workflows/ci.yml`): Ruff, byte-compile, pytest, and
   `node --check` on Python 3.12/3.13.
 - **Project meta:** `SECURITY.md`, `LICENSE`, `CHANGELOG.md`, `.gitattributes`.
-- **Presentation kit (`presentation/`):** accurate 14-slide event deck, Canva-ready script,
-  live-demo runbook, controlled demo-traffic generator, and an updated NetDraw journey with
-  tuning/roles/identity/ATT&CK.
 
 ### Fixed
 
