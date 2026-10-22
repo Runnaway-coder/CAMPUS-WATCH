@@ -1,0 +1,3 @@
+# The service wrapper is the only non-standard runtime dependency.
+# The install script uses requirements-win.lock with hashes; this convenience file is not used for production installs.
+pywin32==312

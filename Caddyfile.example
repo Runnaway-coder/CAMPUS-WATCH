@@ -1,0 +1,11 @@
+# Example only: terminate TLS at your approved reverse proxy/load balancer.
+# Replace with an organization-owned hostname and certificate/identity policy.
+# Operators and sensors should reach separate routes through network policy.
+
+# soc.example.org {
+#     encode zstd gzip
+#     request_body {
+#         max_size 1MB
+#     }
+#     reverse_proxy 127.0.0.1:8000
+# }

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#101014">
+  <title>CampusWatch | Security Operations</title>
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">CW</span><div><strong>CampusWatch</strong><span class="eyebrow">SECURITY OPERATIONS</span></div></div>
+    <div class="top-actions">
+      <span id="connection" class="status-pill offline" role="status"><span class="dot"></span><span>Offline</span></span>
+      <span id="organization" class="org-name">Organization</span>
+      <button id="signOut" class="button secondary" type="button" hidden>Sign out</button>
+    </div>
+  </header>
+  <main id="main" class="shell">
+    <section class="intro">
+      <div><p class="eyebrow">OPERATIONS CONSOLE</p><h1 id="pageTitle">Security overview</h1><p id="pageSubtitle" class="muted">Observe authenticated telemetry, investigate evidence, and review controlled response actions.</p></div>
+      <div class="toolbar"><button id="refresh" class="button secondary" type="button" disabled>Refresh data</button><button id="export" class="button secondary" type="button" disabled>Export incidents</button></div>
+    </section>
+
+    <nav class="view-nav" aria-label="Security operations views">
+      <button class="nav-link active" type="button" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span> Overview</button>
+      <button class="nav-link" type="button" data-view="investigations"><span aria-hidden="true">⌕</span> Investigations <span id="navIncidentCount" class="nav-count">—</span></button>
+      <button class="nav-link" type="button" data-view="response"><span aria-hidden="true">⌁</span> Response</button>
+      <button class="nav-link" type="button" data-view="sensors"><span aria-hidden="true">⌘</span> Sensors &amp; data</button>
+    </nav>
+
+    <section id="overviewView" class="view-panel" data-view-panel="overview" aria-labelledby="pageTitle">
+      <div class="metrics" aria-label="Incident summary">
+        <article class="metric"><span>Total incidents</span><strong id="metricTotal" aria-live="polite">—</strong><small>Persisted in this instance</small></article>
+        <article class="metric"><span>Active incidents</span><strong id="metricActive" aria-live="polite">—</strong><small>Open + acknowledged</small></article>
+        <article class="metric"><span>High / critical</span><strong id="metricHigh" aria-live="polite">—</strong><small>All non-closed incidents</small></article>
+        <article class="metric"><span>Applied responses</span><strong id="metricApplied" aria-live="polite">—</strong><small>On non-closed incidents</small></article>
+      </div>
+      <div class="overview-grid">
+        <article class="panel overview-card severity-card">
+          <div class="panel-heading"><div><p class="eyebrow">THREAT LANDSCAPE</p><h2>Severity distribution</h2></div><span id="severityScope" class="scope-label">Current page</span></div>
+          <div id="severityBars" class="severity-bars"></div>
+          <p id="severityNote" class="muted note">Counts reflect the current server result page.</p>
+        </article>
+        <article class="panel overview-card health-card">
+          <div class="panel-heading"><div><p class="eyebrow">SYSTEM POSTURE</p><h2>Collection health</h2></div><button class="text-button" type="button" data-go="sensors">View sources →</button></div>
+          <div id="healthPanel" class="health-panel" aria-label="Sensor and pipeline health"><span class="spinner" aria-hidden="true"></span><span>Waiting for authenticated connection…</span></div>
+          <div id="pipelineSummary" class="pipeline-summary"></div>
+        </article>
+        <article class="panel overview-card workflow-card">
+          <div class="panel-heading"><div><p class="eyebrow">OPERATOR WORKFLOW</p><h2>From signal to response</h2></div><span class="scope-label">Evidence-led</span></div>
+          <ol id="workflowSteps" class="workflow-steps"></ol>
+        </article>
+        <article class="panel overview-card activity-card">
+          <div class="panel-heading"><div><p class="eyebrow">INCIDENT ACTIVITY</p><h2>Incidents on this page</h2></div><button class="text-button" type="button" data-go="investigations">Open queue →</button></div>
+          <div id="activityFeed" class="activity-feed"></div>
+        </article>
+      </div>
+      <div class="data-integrity-note"><span class="integrity-mark" aria-hidden="true">i</span><p><strong>Real telemetry only.</strong> CampusWatch does not generate sample alerts. An empty queue means no incident has been persisted by a configured, authenticated source in this instance; it does not prove that the network is clean.</p></div>
+    </section>
+
+    <section id="investigationsView" class="view-panel" data-view-panel="investigations" hidden aria-labelledby="pageTitle">
+      <div class="workspace">
+        <section class="queue-panel panel" aria-labelledby="queueTitle">
+          <div class="panel-heading queue-heading"><div><p class="eyebrow">DETECTION QUEUE</p><h2 id="queueTitle">Investigations</h2><p class="muted small-copy">Search and severity filters apply only to the loaded page. Use pagination to inspect older incidents.</p></div><div class="filters">
+            <label class="filter-label" for="statusFilter">Status<select id="statusFilter" disabled><option value="">All statuses</option><option>OPEN</option><option>ACKNOWLEDGED</option><option>CLOSED</option></select></label>
+            <label class="filter-label" for="severityFilter">Severity<select id="severityFilter" disabled><option value="">All severities</option><option>CRITICAL</option><option>HIGH</option><option>MEDIUM</option><option>LOW</option></select></label>
+          </div></div>
+          <label class="search-label" for="incidentSearch">Filter loaded incidents<input id="incidentSearch" type="search" placeholder="IP, rule, sensor, event ID, evidence…" autocomplete="off" disabled></label>
+          <p id="message" class="message" role="status" aria-live="polite"></p>
+          <div class="table-wrap"><table><caption class="sr-only">Security incidents from the current server result page</caption><thead><tr><th scope="col">Incident</th><th scope="col">Severity</th><th scope="col">Detection</th><th scope="col">Entity</th><th scope="col">Status</th><th scope="col">Observed</th></tr></thead><tbody id="incidentRows"><tr><td class="empty" colspan="6">Sign in to load operational data.</td></tr></tbody></table></div>
+          <div class="pagination"><button id="previousPage" class="button secondary" type="button" disabled>Previous</button><span id="pageLabel" class="muted">—</span><button id="nextPage" class="button secondary" type="button" disabled>Next</button></div>
+        </section>
+        <aside id="detailPanel" class="detail-panel panel" aria-labelledby="detailTitle" aria-live="polite"><p class="eyebrow">INVESTIGATION WORKSPACE</p><h2 id="detailTitle">Select an incident</h2><p id="detailHint" class="muted">Review source, evidence, sensor provenance, audit history, and permitted actions.</p><div id="detailBody"></div></aside>
+      </div>
+    </section>
+
+    <section id="responseView" class="view-panel" data-view-panel="response" hidden aria-labelledby="pageTitle">
+      <div class="section-lead"><div><p class="eyebrow">CONTROLLED ENFORCEMENT</p><h2>Response center</h2><p class="muted">Review actual persisted response state. Firewall controls remain governed by server configuration and operator confirmation.</p></div><span id="firewallMode" class="mode-badge">Checking enforcement mode…</span></div>
+      <div class="response-summary metrics">
+        <article class="metric"><span>Applied</span><strong id="responseApplied">—</strong><small>Current loaded page</small></article>
+        <article class="metric"><span>Pending</span><strong id="responsePending">—</strong><small>Intent awaiting completion</small></article>
+        <article class="metric"><span>Failed / rejected</span><strong id="responseFailed">—</strong><small>Requires review</small></article>
+        <article class="metric"><span>Expiring blocks</span><strong id="responseExpiring">—</strong><small>From persisted expiry</small></article>
+      </div>
+      <article class="panel response-panel"><div class="panel-heading"><div><p class="eyebrow">ACTION REGISTER</p><h2>Recent response actions</h2></div><button class="text-button" type="button" data-go="investigations">Investigate an incident →</button></div><div class="table-wrap"><table><caption class="sr-only">Actual response actions from recently loaded incidents</caption><thead><tr><th scope="col">Incident</th><th scope="col">Entity</th><th scope="col">Action state</th><th scope="col">Actor</th><th scope="col">Expiry</th><th scope="col">Updated</th></tr></thead><tbody id="responseRows"><tr><td class="empty" colspan="6">Sign in to load response actions.</td></tr></tbody></table></div><p class="muted note">This register reflects persisted incident actions only. It is not a substitute for checking the upstream firewall or endpoint console.</p></article>
+    </section>
+
+    <section id="sensorsView" class="view-panel" data-view-panel="sensors" hidden aria-labelledby="pageTitle">
+      <div class="section-lead"><div><p class="eyebrow">COLLECTION &amp; PROVENANCE</p><h2>Sensors and data pipeline</h2><p class="muted">Connect only authorized sources. Sensor authentication is identity-scoped; events are validated before entering the bounded processing queue.</p></div><span id="sensorCoverage" class="mode-badge">Checking sources…</span></div>
+      <div class="sensor-grid">
+        <article class="panel sensor-panel"><div class="panel-heading"><div><p class="eyebrow">LOCAL ADAPTERS</p><h2>Sensor health</h2></div><span id="localSensorCount" class="scope-label">—</span></div><div id="sensorCards" class="sensor-cards"><p class="empty-card">Sign in to inspect configured sensors.</p></div></article>
+        <article class="panel sensor-panel"><div class="panel-heading"><div><p class="eyebrow">INGESTION API</p><h2>Onboard a source</h2></div><span class="scope-label">Schema v1.0</span></div><p class="muted">Remote SIEM/EDR/NDR adapters can send normalized events to this instance. Use a unique sensor ID and an independently generated bearer token configured on the server.</p><div class="endpoint-row"><span>HTTPS endpoint</span><code id="eventEndpoint">—</code><button id="copyEndpoint" class="button secondary compact" type="button" disabled>Copy</button></div><div class="onboarding-steps"><div><b>01</b><span>Provision a sensor identity and token in the server configuration.</span></div><div><b>02</b><span>Map only observed upstream fields to the strict event schema.</span></div><div><b>03</b><span>POST a real event batch; retain the event ID for receipt polling and replay handling.</span></div></div><pre class="code-block"><code id="curlExample"># Example only — substitute real values from your approved sensor.
+export CW_API_BASE_URL="https://your-approved-host"
+export CW_SENSOR_ID="your-sensor-id"
+export CW_SENSOR_TOKEN="read-from-your-secret-manager"
+# POST normalized schema v1.0 JSON to:
+# $CW_API_BASE_URL/api/v1/events
+# Headers: X-Sensor-ID and Authorization: Bearer $CW_SENSOR_TOKEN</code></pre><button id="copyExample" class="button secondary" type="button" disabled>Copy onboarding snippet</button><p class="security-callout"><strong>No credentials in browser or chat.</strong> Keep sensor secrets in the approved secret manager and do not send production events to a temporary preview instance.</p></article>
+      </div>
+      <article class="panel endpoint-fleet"><div class="panel-heading"><div><p class="eyebrow">AUTHORIZED ENDPOINTS</p><h2>Managed Windows devices</h2></div><span id="endpointCount" class="scope-label">—</span></div><p class="muted">Website sign-in alone does not discover a computer. A device appears after its installed agent authenticates and sends a heartbeat; devices that stop checking in are marked offline. This inventory provides telemetry visibility, not proof of full protection.</p><div id="endpointDevices" class="endpoint-devices" role="list" aria-live="polite"><p class="empty-card">Sign in to load managed endpoint inventory.</p></div><div class="endpoint-pagination"><span id="endpointPageLabel" class="muted" aria-live="polite">Page 1</span><div><button id="endpointPrevious" class="button secondary compact" type="button" aria-label="Previous endpoint page" disabled>Previous</button><button id="endpointNext" class="button secondary compact" type="button" aria-label="Next endpoint page" disabled>Next</button></div></div></article>
+      <article class="panel endpoint-boundary"><div class="panel-heading"><div><p class="eyebrow">ENDPOINT COVERAGE</p><h2>What this release can—and cannot—manage</h2></div><span class="mode-badge warn">Telemetry-only preview</span></div><div class="coverage-grid"><div><strong>Windows PCs &amp; laptops</strong><span>Read-only agent source collects selected Windows failed-logon and Microsoft Defender events; live Windows validation and signed distribution are still required.</span></div><div><strong>Phones &amp; smart TVs</strong><span>These need OS/vendor-specific MDM or management integrations, or authorized network telemetry—there is no universal background agent.</span></div><div><strong>Operator response</strong><span>Current response is limited to the configured network firewall adapter. Endpoint quarantine or device commands are not implemented.</span></div></div><p class="muted note">Agent installation plus a per-device sensor identity and heartbeat adds inventory and telemetry visibility—not a guarantee of full protection. No arbitrary remote shell or endpoint command channel is present.</p></article>
+      <article class="panel pipeline-panel"><div class="panel-heading"><div><p class="eyebrow">PROCESSING PIPELINE</p><h2>Queue and event processing</h2></div><span id="pipelineState" class="mode-badge">Checking…</span></div><div id="pipelineMetrics" class="pipeline-metrics"></div><p class="muted note">A successful HTTP 202 means the bounded in-memory queue accepted the batch; poll the authenticated receipt endpoint for processing outcome. It is not a durable broker acknowledgment.</p></article>
+    </section>
+
+    <footer class="footer"><span>Telemetry is only as complete as configured sensors and network visibility. No alerts are synthesized.</span><span id="lastUpdated">Not connected</span></footer>
+  </main>
+
+  <dialog id="loginDialog" class="login-dialog" aria-labelledby="loginTitle" aria-describedby="loginHint">
+    <div class="login-visual" aria-hidden="true">
+      <div class="visual-meta"><span class="eyebrow">CAMPUSWATCH / CONSOLE</span><span class="live-indicator"><i></i> SECURE ACCESS</span></div>
+      <div class="visual-orbit">
+        <svg class="signal-map" viewBox="0 0 420 300" role="presentation" focusable="false">
+          <defs><radialGradient id="coreGlow"><stop offset="0" stop-color="#e4b76b" stop-opacity=".34"/><stop offset="1" stop-color="#e4b76b" stop-opacity="0"/></radialGradient></defs>
+          <circle class="core-glow" cx="210" cy="150" r="115" fill="url(#coreGlow)"/><ellipse class="orbit orbit-a" cx="210" cy="150" rx="152" ry="72"/><ellipse class="orbit orbit-b" cx="210" cy="150" rx="152" ry="72" transform="rotate(58 210 150)"/><ellipse class="orbit orbit-c" cx="210" cy="150" rx="152" ry="72" transform="rotate(-58 210 150)"/><path class="signal-route route-a" d="M46 91 C106 118 128 55 190 104 S302 206 374 105"/><path class="signal-route route-b" d="M74 218 C130 187 160 238 218 187 S300 92 357 193"/><path class="signal-route route-c" d="M105 53 C148 94 130 182 201 229 S283 211 326 249"/><circle class="node node-a" cx="46" cy="91" r="4"/><circle class="node node-b" cx="190" cy="104" r="4"/><circle class="node node-c" cx="374" cy="105" r="4"/><circle class="node node-d" cx="74" cy="218" r="4"/><circle class="node node-e" cx="218" cy="187" r="4"/><circle class="node node-f" cx="357" cy="193" r="4"/><circle class="core-ring" cx="210" cy="150" r="31"/><circle class="core-dot" cx="210" cy="150" r="5"/>
+        </svg>
+        <div class="core-label"><span>EVENT FLOW</span><strong>STAGED</strong></div>
+      </div>
+      <div class="motion-headline" aria-label="Observe. Understand. Respond."><span>Observe.</span><span>Understand.</span><span>Respond.</span></div>
+      <div class="visual-caption"><span class="caption-line"></span><span>Evidence first. Actions gated.</span><span class="visual-code">AUTHORIZED SOURCES</span></div>
+    </div>
+    <form id="loginForm" class="login-form" method="dialog">
+      <div class="dialog-mark" aria-hidden="true">CW</div><p class="eyebrow">OPERATOR ACCESS</p><h2 id="loginTitle">Sign in to CampusWatch</h2><p id="loginHint" class="muted">Enter the operator credential supplied by your administrator. It is held in memory only for this page session.</p>
+      <label for="operatorToken">Operator token</label><input id="operatorToken" name="operatorToken" type="password" required autocomplete="current-password" minlength="16" spellcheck="false">
+      <p id="loginError" class="form-error" role="alert"></p><button class="button primary full" type="submit">Connect securely <span aria-hidden="true">↗</span></button><p class="secure-note"><span aria-hidden="true">●</span> Credentials remain in this page session only.</p>
+    </form>
+  </dialog>
+  <dialog id="confirmDialog" aria-labelledby="confirmTitle"><form id="confirmForm" method="dialog"><p class="eyebrow">NETWORK ACTION</p><h2 id="confirmTitle">Confirm action</h2><p id="confirmText" class="muted"></p><div class="dialog-actions"><button id="cancelConfirm" class="button secondary" type="button">Cancel</button><button id="acceptConfirm" class="button danger" type="submit">Continue</button></div></form></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

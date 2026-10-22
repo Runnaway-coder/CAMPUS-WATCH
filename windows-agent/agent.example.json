@@ -1,0 +1,10 @@
+{
+  "api_base_url": "https://campuswatch.example.org",
+  "sensor_id": "replace-with-unique-device-id",
+  "sensor_token": "REPLACE_ME_WITH_UNIQUE_SECRET",
+  "state_path": "C:\\ProgramData\\CampusWatch\\state\\agent.sqlite3",
+  "poll_interval_seconds": 30,
+  "heartbeat_interval_seconds": 60,
+  "batch_size": 25,
+  "max_outbox_events": 5000
+}
