@@ -1,3 +1,4 @@
+# CI: lint, byte-compile, test on Python 3.12 and 3.13, then syntax-check the console JS.
 name: CI
 
 on:
