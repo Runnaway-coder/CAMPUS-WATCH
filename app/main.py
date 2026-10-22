@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import ipaddress
 import math
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,6 +25,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 
 from .config import Settings, packet_sensor_id
 from .config import settings as default_settings
@@ -31,10 +34,25 @@ from .detection import DetectorEngine
 from .events import Detection, EndpointHeartbeat, EventBatch, EventReceiptBatch
 from .firewall import FirewallAdapter
 from .middleware import RequestBodySizeLimit
+from .mitre import technique_for
 from .notifiers import NotifierHub
 from .pipeline import EventPipeline
-from .security import Security
+from .security import Identity, Security
 from .sensors import PacketCaptureSensor, SSHAuthLogSensor
+
+
+class SuppressionRequest(BaseModel):
+    rule_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.:\-*]+$")
+    match_field: Literal["source_ip", "target", "sensor_id", "actor_mac"]
+    match_value: str = Field(min_length=1, max_length=253)
+    reason: str = Field(min_length=1, max_length=500)
+    duration_minutes: int | None = Field(default=None, ge=1, le=525_600)
+
+
+class IdentityRequest(BaseModel):
+    owner: str = Field(default="", max_length=120)
+    asset: str = Field(default="", max_length=120)
+    location: str = Field(default="", max_length=120)
 
 
 def create_app(config: Settings | None = None) -> FastAPI:
@@ -55,6 +73,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     event_loop: asyncio.AbstractEventLoop | None = None
     pipeline: EventPipeline | None = None
     firewall_state = {"state": "disabled", "detail": "Enforcement is disabled by configuration"}
+    suppression_audit_markers: dict[int, float] = {}
 
     async def broadcast(message: dict) -> None:
         snapshot = tuple(clients)
@@ -301,7 +320,19 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 print(f"CampusWatch retention cleanup failed ({type(exc).__name__})")
             await asyncio.sleep(900)
 
-    async def on_detection(detection: Detection, event_id: str) -> dict:
+    async def on_detection(detection: Detection, event_id: str) -> dict | None:
+        suppression = await asyncio.to_thread(db.suppression_for, detection)
+        if suppression is not None:
+            now_mono = time.monotonic()
+            if now_mono - suppression_audit_markers.get(suppression["id"], 0.0) >= 60:
+                suppression_audit_markers[suppression["id"]] = now_mono
+                await asyncio.to_thread(db.log_audit, None,
+                    f"Detection suppressed: rule={detection.rule_id} "
+                    f"entity={detection.source_ip or detection.target or detection.sensor_id} "
+                    f"suppression={suppression['id']} ({suppression['reason'][:120]})", "detection-engine")
+                if len(suppression_audit_markers) > 5000:
+                    suppression_audit_markers.clear()
+            return None
         response_candidate = (cfg.auto_block and detection.response_eligible and detection.source_ip
                               and detection.severity in {"HIGH", "CRITICAL"})
         initial_action = (f"PENDING|block|{detection.source_ip}|automatic-response"
@@ -406,7 +437,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             event_loop = None
             db.close()
 
-    app = FastAPI(title="CampusWatch Enterprise Telemetry", version="1.0.0", lifespan=lifespan,
+    app = FastAPI(title="CampusWatch Enterprise Telemetry", version="1.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None,
                   telemetry={"auto_configure": False})
     app.state.database = db
@@ -446,9 +477,22 @@ def create_app(config: Settings | None = None) -> FastAPI:
         print(f"CampusWatch access method={request.method} path={request.url.path} status={response.status_code}")
         return response
 
-    def operator(authorization: str | None = Header(default=None)) -> str:
-        security.require_operator(authorization)
-        return "operator"
+    def operator(authorization: str | None = Header(default=None)) -> Identity:
+        return security.require_operator(authorization)
+
+    def permit(identity: Identity, permission: str) -> None:
+        if not identity.can(permission):
+            raise HTTPException(403, f"Role '{identity.role}' is not permitted to {permission}")
+
+    def enrich_incidents(payload):
+        """Attach campus identity context and conservative ATT&CK mapping at read time."""
+        items = [payload] if isinstance(payload, dict) else payload
+        db.attach_identities(payload)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    item["mitre"] = technique_for(item.get("rule_id"))
+        return payload
 
     @app.get("/", include_in_schema=False)
     async def dashboard():
@@ -465,7 +509,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
         return {"status": "ok"}
 
     @app.get("/api/health")
-    async def health(_: str = Depends(operator)):
+    async def health(_: Identity = Depends(operator)):
         current = pipeline.health() if pipeline else {"state": "stopped"}
         sensors = [worker.health() for worker in sensor_workers]
         endpoint_sensor_ids = tuple(
@@ -493,22 +537,84 @@ def create_app(config: Settings | None = None) -> FastAPI:
                 "notification_queue_depth": notification_queue.qsize() if notification_queue else 0}
 
     @app.post("/api/auth/verify")
-    async def verify(authorization: str | None = Header(default=None)):
-        security.require_operator(authorization)
-        return {"status": "authorized", "organization": cfg.organization}
+    async def verify(request: Request, authorization: str | None = Header(default=None)):
+        address = request.client.host if request.client else "unknown"
+        security.check_auth_allowed(address)
+        try:
+            identity = security.require_operator(authorization)
+        except HTTPException:
+            security.record_auth_failure(address)
+            raise
+        security.clear_auth_failures(address)
+        return {"status": "authorized", "username": identity.username, "role": identity.role,
+                "permissions": identity.permissions(), "organization": cfg.organization}
+
+    @app.get("/api/suppressions")
+    async def suppressions(_: Identity = Depends(operator)):
+        return {"suppressions": await asyncio.to_thread(db.list_suppressions)}
+
+    @app.post("/api/suppressions")
+    async def create_suppression(body: SuppressionRequest, identity: Identity = Depends(operator)):
+        permit(identity, "suppress")
+        value = body.match_value.strip()
+        if body.match_field in {"source_ip", "target"}:
+            try:
+                value = str(ipaddress.ip_address(value))
+            except ValueError:
+                raise HTTPException(422, "match_value must be a valid IPv4 or IPv6 address for this field")
+        expires_at = None
+        if body.duration_minutes is not None:
+            expires_at = (datetime.now(timezone.utc) + timedelta(minutes=body.duration_minutes)).isoformat()
+        suppression = await asyncio.to_thread(
+            db.add_suppression, body.rule_id, body.match_field, value, body.reason.strip(),
+            identity.username, expires_at)
+        return {"suppression": suppression}
+
+    @app.delete("/api/suppressions/{suppression_id}")
+    async def delete_suppression(suppression_id: int, identity: Identity = Depends(operator)):
+        permit(identity, "suppress")
+        if not await asyncio.to_thread(db.remove_suppression, suppression_id, identity.username):
+            raise HTTPException(404, "Suppression not found")
+        return {"deleted": suppression_id}
+
+    @app.get("/api/identity")
+    async def identity_map(_: Identity = Depends(operator)):
+        return {"entries": await asyncio.to_thread(db.list_asset_identity)}
+
+    @app.put("/api/identity/{address}")
+    async def set_identity(address: str, body: IdentityRequest, identity: Identity = Depends(operator)):
+        permit(identity, "admin")
+        try:
+            normalized = str(ipaddress.ip_address(address))
+        except ValueError:
+            raise HTTPException(422, "A valid IPv4 or IPv6 address is required")
+        entry = await asyncio.to_thread(db.set_asset_identity, normalized, body.owner.strip(),
+                                        body.asset.strip(), body.location.strip(), identity.username)
+        return {"entry": entry}
+
+    @app.delete("/api/identity/{address}")
+    async def delete_identity(address: str, identity: Identity = Depends(operator)):
+        permit(identity, "admin")
+        try:
+            normalized = str(ipaddress.ip_address(address))
+        except ValueError:
+            raise HTTPException(422, "A valid IPv4 or IPv6 address is required")
+        if not await asyncio.to_thread(db.remove_asset_identity, normalized, identity.username):
+            raise HTTPException(404, "Identity mapping not found")
+        return {"deleted": normalized}
 
     @app.post("/api/ws-ticket")
-    async def ws_ticket(_: str = Depends(operator)):
+    async def ws_ticket(_: Identity = Depends(operator)):
         return {"ticket": security.issue_ws_ticket(), "expires_in": cfg.websocket_ticket_ttl_seconds}
 
     @app.get("/api/stats")
-    async def stats(_: str = Depends(operator)):
+    async def stats(_: Identity = Depends(operator)):
         return await asyncio.to_thread(db.stats)
 
     @app.get("/api/devices")
     async def endpoint_devices(limit: int = Query(50, ge=1, le=200),
                                cursor: str | None = Query(default=None, max_length=512),
-                               _: str = Depends(operator)):
+                               _: Identity = Depends(operator)):
         after_first_seen = after_sensor_id = None
         if cursor:
             try:
@@ -540,7 +646,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
                         offset: int = Query(0, ge=0, le=10000),
                         cursor: str | None = Query(default=None, max_length=64),
                         status: Literal["OPEN", "ACKNOWLEDGED", "CLOSED"] | None = None,
-                        _: str = Depends(operator)):
+                        _: Identity = Depends(operator)):
         before_id = None
         if cursor:
             if offset:
@@ -573,36 +679,39 @@ def create_app(config: Settings | None = None) -> FastAPI:
         response.headers["X-Has-More"] = "true" if has_more else "false"
         response.headers["X-Next-Cursor"] = (base64.urlsafe_b64encode(str(next_id).encode("ascii")).decode("ascii").rstrip("=")
                                                if next_id is not None else "")
-        return entries
+        return enrich_incidents(entries)
 
     @app.get("/api/incidents/export")
-    async def export_incidents(_: str = Depends(operator)):
+    async def export_incidents(_: Identity = Depends(operator)):
         entries = await asyncio.to_thread(db.list_incidents, 500, 0, None)
         total = (await asyncio.to_thread(db.stats))["total"]
         truncated = total > len(entries)
         return {"organization": cfg.organization, "exported_at": db.now(), "count": len(entries),
                 "total": total, "limit": 500, "truncated": truncated,
                 "warning": "Export is truncated at 500 incidents; use the cursor-paginated incidents API for complete retrieval." if truncated else None,
-                "incidents": entries}
+                "incidents": enrich_incidents(entries)}
 
     @app.get("/api/incidents/{incident_id}")
-    async def incident(incident_id: int, _: str = Depends(operator)):
+    async def incident(incident_id: int, _: Identity = Depends(operator)):
         try:
-            return await asyncio.to_thread(db.get_incident, incident_id)
+            found = await asyncio.to_thread(db.get_incident, incident_id)
         except KeyError:
             raise HTTPException(404, "Incident not found")
+        return enrich_incidents(found)
 
     @app.get("/api/incidents/{incident_id}/audit")
-    async def audit(incident_id: int, _: str = Depends(operator)):
+    async def audit(incident_id: int, _: Identity = Depends(operator)):
         try:
             await asyncio.to_thread(db.get_incident, incident_id)
         except KeyError:
             raise HTTPException(404, "Incident not found")
         return await asyncio.to_thread(db.audit, incident_id)
 
-    async def change_status(incident_id: int, status: str):
+    async def change_status(incident_id: int, status: str, identity: Identity):
+        permit(identity, "triage")
         try:
-            updated = await asyncio.to_thread(db.update_incident, incident_id, status=status, actor="operator")
+            updated = await asyncio.to_thread(db.update_incident, incident_id, status=status,
+                                              actor=identity.username)
         except KeyError:
             raise HTTPException(404, "Incident not found")
         except ValueError as exc:
@@ -611,14 +720,15 @@ def create_app(config: Settings | None = None) -> FastAPI:
         return updated
 
     @app.post("/api/incidents/{incident_id}/acknowledge")
-    async def acknowledge(incident_id: int, _: str = Depends(operator)):
-        return await change_status(incident_id, "ACKNOWLEDGED")
+    async def acknowledge(incident_id: int, identity: Identity = Depends(operator)):
+        return await change_status(incident_id, "ACKNOWLEDGED", identity)
 
     @app.post("/api/incidents/{incident_id}/close")
-    async def close(incident_id: int, _: str = Depends(operator)):
-        return await change_status(incident_id, "CLOSED")
+    async def close(incident_id: int, identity: Identity = Depends(operator)):
+        return await change_status(incident_id, "CLOSED", identity)
 
-    async def firewall_action(incident_id: int, operation: str):
+    async def firewall_action(incident_id: int, operation: str, identity: Identity):
+        permit(identity, "respond")
         async with firewall_action_lock:
             try:
                 current = await asyncio.to_thread(db.get_incident, incident_id)
@@ -627,7 +737,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             address = current.get("source_ip")
             if not address:
                 raise HTTPException(409, "This signal has no safely attributable source IP; choose an upstream switch/firewall workflow")
-            intent = f"PENDING|{operation}|{address}|operator"
+            intent = f"PENDING|{operation}|{address}|{identity.username}"
             expiry = None
             if operation == "block":
                 expiry = (datetime.now(timezone.utc) + timedelta(minutes=cfg.block_minutes)).isoformat()
@@ -640,19 +750,19 @@ def create_app(config: Settings | None = None) -> FastAPI:
                     if existing.astimezone(timezone.utc) > datetime.fromisoformat(expiry):
                         expiry = existing.astimezone(timezone.utc).isoformat()
                 await asyncio.to_thread(db.update_incident, incident_id, action=intent,
-                                        action_expires_at=expiry, actor="operator")
-                result, updated = await apply_firewall_action(incident_id, operation, address, "operator",
+                                        action_expires_at=expiry, actor=identity.username)
+                result, updated = await apply_firewall_action(incident_id, operation, address, identity.username,
                                                               action_expires_at=expiry, lock_held=True)
             else:
                 if cfg.firewall_enabled and not cfg.firewall_dry_run:
-                    await asyncio.to_thread(db.stage_ip_unblock, address, incident_id, "operator")
+                    await asyncio.to_thread(db.stage_ip_unblock, address, incident_id, identity.username)
                 else:
                     await asyncio.to_thread(db.update_incident, incident_id, action=intent,
-                                            action_expires_at=None, actor="operator")
-                result, updated = await apply_firewall_action(incident_id, operation, address, "operator",
+                                            action_expires_at=None, actor=identity.username)
+                result, updated = await apply_firewall_action(incident_id, operation, address, identity.username,
                                                               lock_held=True)
                 if result is not None and result.state == "APPLIED":
-                    completed = await asyncio.to_thread(db.complete_ip_unblock, address, "operator")
+                    completed = await asyncio.to_thread(db.complete_ip_unblock, address, identity.username)
                     for related in completed:
                         if related["id"] != incident_id:
                             await broadcast({"type": "incident.updated", "incident": related})
@@ -663,12 +773,12 @@ def create_app(config: Settings | None = None) -> FastAPI:
         return {"incident": updated, "state": result.state, "action": result.action, "command": result.command}
 
     @app.post("/api/incidents/{incident_id}/block")
-    async def block(incident_id: int, _: str = Depends(operator)):
-        return await firewall_action(incident_id, "block")
+    async def block(incident_id: int, identity: Identity = Depends(operator)):
+        return await firewall_action(incident_id, "block", identity)
 
     @app.post("/api/incidents/{incident_id}/unblock")
-    async def unblock(incident_id: int, _: str = Depends(operator)):
-        return await firewall_action(incident_id, "unblock")
+    async def unblock(incident_id: int, identity: Identity = Depends(operator)):
+        return await firewall_action(incident_id, "unblock", identity)
 
     @app.post("/api/v1/events", status_code=202)
     async def ingest(batch: EventBatch, request: Request,

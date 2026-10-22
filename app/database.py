@@ -54,7 +54,7 @@ class Database:
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             version = int(db.execute("PRAGMA user_version").fetchone()[0])
-            if version > 5:
+            if version > 6:
                 raise RuntimeError(f"Database schema version {version} is newer than this application supports")
             db.execute("""CREATE TABLE IF NOT EXISTS incidents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,11 +116,32 @@ class Database:
                 first_seen TEXT NOT NULL,
                 last_seen TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS suppressions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                rule_id TEXT NOT NULL,
+                match_field TEXT NOT NULL CHECK(match_field IN ('source_ip','target','sensor_id','actor_mac')),
+                match_value TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                created_by TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS asset_identity (
+                ip TEXT PRIMARY KEY,
+                owner TEXT NOT NULL DEFAULT '',
+                asset TEXT NOT NULL DEFAULT '',
+                location TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL
+            )""")
             table_requirements = {
                 "audit_log": {"id", "incident_id", "event", "actor", "created_at"},
                 "event_receipts": {"sensor_id", "event_id", "received_at"},
                 "endpoint_devices": {"sensor_id", "platform", "hostname", "os_version", "agent_version",
                                      "first_seen", "last_seen"},
+                "suppressions": {"id", "rule_id", "match_field", "match_value", "reason", "created_by",
+                                 "created_at", "expires_at"},
+                "asset_identity": {"ip", "owner", "asset", "location", "updated_at", "updated_by"},
             }
             for table, expected in table_requirements.items():
                 present = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
@@ -142,7 +163,10 @@ class Database:
                        "ON endpoint_devices(first_seen DESC,sensor_id DESC)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_incident_event_rule "
                        "ON incidents(sensor_id,event_id,rule_id) WHERE event_id != ''")
-            db.execute("PRAGMA user_version=5")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_suppressions_unique "
+                       "ON suppressions(rule_id,match_field,match_value)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_suppressions_expiry ON suppressions(expires_at)")
+            db.execute("PRAGMA user_version=6")
         if self.path != ":memory:":
             try:
                 os.chmod(self.path, 0o600)
@@ -186,6 +210,112 @@ class Database:
             rows = db.execute(f"SELECT event_id FROM event_receipts WHERE sensor_id=? AND event_id IN ({placeholders})",
                               [sensor_id, *ids]).fetchall()
         return {str(row["event_id"]) for row in rows}
+
+    # --- Suppression (alert tuning) ---------------------------------------
+
+    def list_suppressions(self) -> list[dict[str, Any]]:
+        now = self.now()
+        with self.connect() as db:
+            db.execute("DELETE FROM suppressions WHERE expires_at IS NOT NULL AND expires_at <= ?", (now,))
+            rows = db.execute("SELECT * FROM suppressions ORDER BY id DESC LIMIT 500").fetchall()
+        return [dict(row) for row in rows]
+
+    def add_suppression(self, rule_id: str, match_field: str, match_value: str, reason: str,
+                        actor: str, expires_at: str | None) -> dict[str, Any]:
+        now = self.now()
+        with self.connect() as db:
+            db.execute("""INSERT INTO suppressions(rule_id,match_field,match_value,reason,created_by,created_at,expires_at)
+                VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(rule_id,match_field,match_value) DO UPDATE SET
+                    reason=excluded.reason, created_by=excluded.created_by,
+                    created_at=excluded.created_at, expires_at=excluded.expires_at""",
+                (rule_id, match_field, match_value, reason[:500], actor[:120], now, expires_at))
+            row = db.execute("SELECT * FROM suppressions WHERE rule_id=? AND match_field=? AND match_value=?",
+                             (rule_id, match_field, match_value)).fetchone()
+            self._audit(db, None,
+                        f"Suppression set: rule={rule_id} {match_field}={match_value} "
+                        f"expires={expires_at or 'never'} reason={reason[:200]}", actor, now)
+        return dict(row)
+
+    def remove_suppression(self, suppression_id: int, actor: str) -> bool:
+        now = self.now()
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM suppressions WHERE id=?", (suppression_id,)).fetchone()
+            if row is None:
+                return False
+            db.execute("DELETE FROM suppressions WHERE id=?", (suppression_id,))
+            self._audit(db, None,
+                        f"Suppression removed: rule={row['rule_id']} {row['match_field']}={row['match_value']}",
+                        actor, now)
+        return True
+
+    def suppression_for(self, detection: Detection) -> dict[str, Any] | None:
+        now = self.now()
+        with self.connect() as db:
+            row = db.execute(
+                """SELECT * FROM suppressions
+                   WHERE (rule_id=? OR rule_id='*') AND (expires_at IS NULL OR expires_at > ?)
+                     AND ((match_field='source_ip' AND match_value=?)
+                       OR (match_field='target' AND match_value=?)
+                       OR (match_field='sensor_id' AND match_value=?)
+                       OR (match_field='actor_mac' AND match_value=?))
+                   ORDER BY (rule_id='*') ASC, id DESC LIMIT 1""",
+                (detection.rule_id, now, detection.source_ip or "", detection.target or "",
+                 detection.sensor_id or "", detection.actor_mac or "")).fetchone()
+        return dict(row) if row else None
+
+    # --- Campus identity map ------------------------------------------------
+
+    def set_asset_identity(self, ip: str, owner: str, asset: str, location: str,
+                           actor: str) -> dict[str, Any]:
+        now = self.now()
+        with self.connect() as db:
+            db.execute("""INSERT INTO asset_identity(ip,owner,asset,location,updated_at,updated_by)
+                VALUES(?,?,?,?,?,?)
+                ON CONFLICT(ip) DO UPDATE SET owner=excluded.owner, asset=excluded.asset,
+                    location=excluded.location, updated_at=excluded.updated_at, updated_by=excluded.updated_by""",
+                (ip, owner[:120], asset[:120], location[:120], now, actor[:120]))
+            row = db.execute("SELECT * FROM asset_identity WHERE ip=?", (ip,)).fetchone()
+            self._audit(db, None, f"Identity map set: {ip} owner={owner[:80] or '-'} asset={asset[:80] or '-'} "
+                                  f"location={location[:80] or '-'}", actor, now)
+        return dict(row)
+
+    def list_asset_identity(self) -> list[dict[str, Any]]:
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM asset_identity ORDER BY ip LIMIT 5000").fetchall()
+        return [dict(row) for row in rows]
+
+    def remove_asset_identity(self, ip: str, actor: str) -> bool:
+        now = self.now()
+        with self.connect() as db:
+            cursor = db.execute("DELETE FROM asset_identity WHERE ip=?", (ip,))
+            if cursor.rowcount:
+                self._audit(db, None, f"Identity map removed: {ip}", actor, now)
+            return cursor.rowcount > 0
+
+    def identities_for(self, ips: set[str]) -> dict[str, dict[str, Any]]:
+        wanted = sorted(ip for ip in ips if ip)[:500]
+        if not wanted:
+            return {}
+        placeholders = ",".join("?" for _ in wanted)
+        with self.connect() as db:
+            rows = db.execute(f"SELECT * FROM asset_identity WHERE ip IN ({placeholders})", wanted).fetchall()
+        return {row["ip"]: dict(row) for row in rows}
+
+    def attach_identities(self, payload: Any) -> Any:
+        """Attach operator-maintained campus context (owner/asset/location) to incident payloads."""
+        items = [payload] if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return payload
+        ips = {item.get("source_ip") for item in items if isinstance(item, dict)}
+        ips.update(item.get("target") for item in items if isinstance(item, dict))
+        mapping = self.identities_for({ip for ip in ips if isinstance(ip, str)})
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            item["source_identity"] = mapping.get(item.get("source_ip"))
+            item["target_identity"] = mapping.get(item.get("target"))
+        return payload
 
     def upsert_endpoint_device(self, sensor_id: str, platform: str, hostname: str,
                                os_version: str, agent_version: str) -> dict[str, Any]:

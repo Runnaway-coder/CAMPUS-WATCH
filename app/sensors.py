@@ -265,14 +265,19 @@ class SSHAuthLogSensor:
                      f"campuswatch-ssh:{self.sensor_id}:{identity[0]}:{identity[1]}:{generation}:{offset}")
 
     @staticmethod
-    def _read_bounded_line(handle, max_chars: int = 16_384) -> tuple[str, bool]:
-        line = handle.readline(max_chars)
-        if len(line) < max_chars or line.endswith("\n"):
+    def _read_bounded_line(handle, max_bytes: int = 65_536) -> tuple[bytes, bool]:
+        """Read one line in binary so cursor offsets stay byte-exact on every platform.
+
+        Text-mode tell()/seek() return opaque cookies and newline translation changes the
+        measured length (LF vs CRLF), which silently corrupts resume offsets on Windows.
+        """
+        line = handle.readline(max_bytes)
+        if len(line) < max_bytes or line.endswith(b"\n"):
             return line, False
         while True:
-            remainder = handle.readline(max_chars)
-            if not remainder or remainder.endswith("\n"):
-                return "", True
+            remainder = handle.readline(max_bytes)
+            if not remainder or remainder.endswith(b"\n"):
+                return b"", True
 
     def _run(self) -> None:
         self.state.set("starting", f"Waiting for configured log {self.path}")
@@ -292,7 +297,7 @@ class SSHAuthLogSensor:
                         self.stop_event.wait(1)
                         continue
                     try:
-                        handle = self.path.open("r", errors="replace")
+                        handle = self.path.open("rb")
                     except FileNotFoundError:
                         continue
                     identity = current_identity
@@ -330,7 +335,7 @@ class SSHAuthLogSensor:
                         continue
                     self.stop_event.wait(0.2)
                     continue
-                match = self._PATTERN.search(line)
+                match = self._PATTERN.search(line.decode("utf-8", "replace"))
                 if match:
                     try:
                         event = TelemetryEvent(sensor_id=self.sensor_id, source_type="identity",

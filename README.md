@@ -1,8 +1,24 @@
 # CampusWatch Enterprise
 
-**Real network and endpoint telemetry ingestion for security operations.** This rebuild removes the synthetic attack/demo workflow and its hard-coded incident generators. It provides a versioned event contract, local packet and authentication-log adapters, a bounded processing pipeline, persistent incident/audit records, operator UI, upstream SIEM/NDR/EDR ingestion, notification adapters, and a safety-gated Linux response adapter.
+**Current release: v1.1.0** — real network and endpoint telemetry ingestion for security operations. This rebuild removes the synthetic attack/demo workflow and its hard-coded incident generators. It provides a versioned event contract, local packet and authentication-log adapters, a bounded processing pipeline, persistent incident/audit records, a named-operator console, upstream SIEM/NDR/EDR ingestion, notification adapters, and a safety-gated Linux response adapter.
+
+v1.1.0 adds server-enforced **per-person roles** (viewer, analyst, responder, admin), **suppression rules** with optional expiry, a **campus identity map** (IP → owner, asset, location), conservative **MITRE ATT&CK** context for the built-in rules, and sign-in throttling. See [`CHANGELOG.md`](CHANGELOG.md).
 
 This is production-oriented software, **not a certification that a deployment is operationally safe or has complete visibility**. Enterprise validation depends on the selected operating systems, capture drivers, network taps, identity/security platforms, change controls, and the organization's test environment.
+
+## What's new in 1.1.0
+
+| Area | Change |
+|---|---|
+| Access | `CW_USERS_JSON` maps operator names to individual tokens and roles. Roles are cumulative: `viewer` < `analyst` < `responder` < `admin`. The API returns 403 before any state change. |
+| Accountability | Audit entries record the authenticated username and role instead of a generic operator label. The break-glass `CW_OPERATOR_TOKEN` remains an admin fallback. |
+| Tuning | Suppressions are scoped to one rule and one entity (`source_ip`, `target`, `sensor_id`, `actor_mac`) with an optional expiry. Matching detections are audited, not raised. Managed in **Tuning & identity**. |
+| Context | Admin-maintained identity entries attach owner, asset, and location to an IP. Incident list, detail, and export are enriched; search matches identity fields. |
+| ATT&CK | Built-in detections carry a conservative tactic/technique mapping. Upstream NDR/EDR rules keep their own taxonomy. |
+| Hardening | Sign-in throttling (5 failures / 5 minutes → 5-minute lockout with `Retry-After`), constant-time token comparison, cross-platform test fixes, and a GitHub Actions workflow. |
+| Storage | Schema **v6** adds `suppressions` and `asset_identity`. Migration is additive and transactional. |
+
+The accurate event/presentation kit (deck, script, runbook, demo traffic generator) is in [`presentation/`](presentation/README.md). It supersedes the earlier v0.9 slide claims.
 
 ## Deployment model and cross-platform support
 
@@ -47,11 +63,12 @@ app/
   events.py       versioned normalized telemetry and detection models
   detection.py    bounded, platform-independent detection rules
   pipeline.py     bounded queue, three-attempt processing, replay suppression
-  database.py     SQLite v3 schema, FULL-sync persistence, audit and retention
+  database.py     SQLite schema v6 (incidents, audit, suppressions, identity, receipts)
   sensors.py      Scapy/pcap + Linux SSH auth-log adapters
   firewall.py     truthful, dry-run-first Linux nftables response adapter
   notifiers.py    isolated webhook and STARTTLS/SMTPS notification adapters
-  security.py     operator/sensor auth and one-use WebSocket tickets
+  security.py     identity/role model, operator/sensor auth, throttle, WS tickets
+  mitre.py        conservative ATT&CK mapping for built-in detections
   main.py         HTTP/WebSocket composition and lifecycle
   web/            static accessible responsive operator UI
 config/           deployment samples
@@ -128,7 +145,7 @@ Each detector window and cooldown is isolated by sensor and source type so dupli
 
 ## Security and data handling
 
-- Operator reads and mutations require `Authorization: Bearer ...`; production startup fails unless operator and per-sensor credentials are configured. Use random independent secrets (32+ characters in production). The browser retains its operator token in page memory only; it does not store it in localStorage or embed it in source. Sign out/unload clears it.
+- Operator reads and mutations require `Authorization: Bearer ...`; production startup fails unless operator and per-sensor credentials are configured. Use random independent secrets (32+ characters in production). Named accounts come from `CW_USERS_JSON` (username → token and role); their tokens must be unique and at least 32 characters in production. Every mutating endpoint checks the role's permission before changing state, and audit rows name the authenticated user. Failed operator sign-ins are throttled per client address (`CW_AUTH_MAX_ATTEMPTS` within `CW_AUTH_WINDOW_SECONDS`, then locked for `CW_AUTH_LOCKOUT_SECONDS`) and return `Retry-After`. The browser retains its operator token in page memory only; it does not store it in localStorage or embed it in source. Sign out/unload clears it. This is local token-based RBAC, not SSO/MFA.
 - WebSocket connections require an operator-authenticated **single-use short-lived ticket**; no bearer token is exposed in a URL. API reads are not anonymous.
 - Sensor identities have individual tokens and cannot read incidents or use operator endpoints.
 - Event and notification work use independent bounded queues. Notification pressure is audited instead of spawning unbounded tasks; delivery remains best-effort until a durable outbox/retry service is added.
@@ -160,7 +177,7 @@ Open `http://127.0.0.1:8000`, enter the operator token, and expect empty live da
 
 ### Production settings checklist
 
-1. Set `CW_PRODUCTION=true`, `CW_ORGANIZATION`, `CW_NODE_ID`, durable `CW_DATABASE`, and a separately generated `CW_OPERATOR_TOKEN` (32+ random characters).
+1. Set `CW_PRODUCTION=true`, `CW_ORGANIZATION`, `CW_NODE_ID`, durable `CW_DATABASE`, and a separately generated `CW_OPERATOR_TOKEN` (32+ random characters). Define `CW_USERS_JSON` so everyday work uses named accounts rather than the break-glass token: `{"amir":{"token":"<32+ chars>","role":"analyst"}}`. Optionally tune `CW_AUTH_MAX_ATTEMPTS` (default 5), `CW_AUTH_WINDOW_SECONDS` (300), and `CW_AUTH_LOCKOUT_SECONDS` (300).
 2. Define `CW_SENSOR_TOKENS_JSON` as a JSON map from remote sensor IDs to independent 32+ character secrets. Provision each secret securely; never share a fleet-wide identity. Every configured remote sensor **must** have an explicit source-type mapping in `CW_SENSOR_SOURCE_TYPES_JSON`, even when auto-block is disabled; unmapped identities are rejected at startup and ingestion. Windows endpoint sensors must map to `endpoint-agent`, while identity sensors must be explicitly mapped to `identity` or `identity-agent` before they can be trusted for auto-response. Only those identity types can produce an auto-block-eligible actor; an `endpoint`/`endpoint-agent` sensor remains ineligible even if its ID is accidentally listed as trusted. The local SSH tailer ID is `<CW_NODE_ID>:ssh-auth-log` and can be mapped/trusted without an unused API token. When auto-block is enabled, every configured enabled local sensor must also have a source-type map; auth-failure windows are isolated by sensor/source, and ingestion rejects source types not assigned to the authenticated remote sensor.
 3. Set `CW_ALLOWED_ORIGINS` only to the HTTPS dashboard origin, configure a TLS-terminating reverse proxy/WAF/rate limit, and restrict network routes to trusted operators/sensors.
    The FastAPI process does **not** itself reject cleartext operator/API requests: never expose Uvicorn directly, block direct access to its port, and verify HTTPS enforcement at the trusted proxy before deployment.
@@ -176,7 +193,11 @@ Docker Compose binds to localhost, runs non-root with a read-only container file
 | Variable | Default | Purpose |
 |---|---|---|
 | `CW_PRODUCTION` | `false` | Enables production startup checks |
-| `CW_OPERATOR_TOKEN` | empty | Operator-only access (must be set; 32+ chars in production) |
+| `CW_OPERATOR_TOKEN` | empty | Break-glass operator access, treated as admin (must be set; 32+ chars in production) |
+| `CW_USERS_JSON` | `{}` | Named operator accounts: `{"name":{"token":"…","role":"viewer\|analyst\|responder\|admin"}}`; tokens must be unique |
+| `CW_AUTH_MAX_ATTEMPTS` | `5` | Failed sign-ins allowed per client address inside the window |
+| `CW_AUTH_WINDOW_SECONDS` | `300` | Window for counting failed sign-ins |
+| `CW_AUTH_LOCKOUT_SECONDS` | `300` | Lockout duration after the limit is exceeded |
 | `CW_SENSOR_TOKENS_JSON` | `{}` | Per-sensor token map (required in production) |
 | `CW_SENSOR_SOURCE_TYPES_JSON` | `{}` | Per-sensor source-type allowlist; every configured remote sensor must be mapped even when auto-block is disabled |
 | `CW_TRUSTED_RESPONSE_SENSOR_IDS` | empty | Remote or local sensor IDs trusted as candidate sources for automatic response (required if enabled) |
@@ -211,14 +232,16 @@ Follow [`windows-agent/README.md`](windows-agent/README.md) for the administrato
 ## API summary
 
 - `GET /healthz` — minimal liveness only.
-- `POST /api/auth/verify` — verify operator bearer credential.
+- `POST /api/auth/verify` — verify an operator bearer credential; returns the resolved `username`, `role`, and `permissions`. Throttled per client address.
 - `POST /api/ws-ticket` — issue one-use short-lived socket ticket.
-- `GET /api/health`, `/api/stats`, `/api/incidents`, `/api/incidents/{id}`, `/audit`, `/export` — operator-authenticated read operations.
+- `GET /api/health`, `/api/stats`, `/api/incidents`, `/api/incidents/{id}`, `/audit`, `/export` — operator-authenticated read operations. Incident reads include identity context and a conservative `mitre` object when the rule is mapped.
+- `GET /api/suppressions`, `POST /api/suppressions`, `DELETE /api/suppressions/{id}` — list, create, and remove suppression rules (requires `suppress`; creation and removal are audited).
+- `GET /api/identity`, `PUT /api/identity/{ip}`, `DELETE /api/identity/{ip}` — campus identity map (writes require `admin`).
 - `POST /api/v1/events` — per-sensor authenticated normalized telemetry ingestion; `202` means queued in this process, not durably committed. Keep source-side replay data until the receipt endpoint reports completion.
 - `GET /api/v1/events/{event_id}/receipt` — sensor-authenticated `processed`/`pending` status. Producers should retry pending events with the same ID after service recovery; incident side effects are event/rule-idempotent.
 - `POST /api/v1/events/receipts` — authenticated batch receipt lookup for up to 100 event IDs, used by the Windows agent to limit polling round trips.
 - `POST /api/v1/heartbeat` — authenticated endpoint-agent heartbeat under an explicit source-type policy; `GET /api/devices?limit=50&cursor=…` — operator-only, keyset-paginated heartbeat inventory (1–200 devices per page; follow `next_cursor`). The console renders only one bounded page at a time.
-- `POST /api/incidents/{id}/acknowledge`, `/close`, `/block`, `/unblock` — operator-authenticated actions; network block/unblock asks UI confirmation.
+- `POST /api/incidents/{id}/acknowledge`, `/close` — require `triage` (`analyst` or above). `/block`, `/unblock` — require `respond` (`responder` or above); network block/unblock asks UI confirmation. A `viewer` gets 403.
 - `WS /ws?ticket=...` — short-lived one-use ticket; payloads use `incident.created` and `incident.updated`.
 
 API documentation is disabled by default to avoid exposing operational structure. Publish an organization-reviewed OpenAPI contract from CI if required.
@@ -232,10 +255,14 @@ pytest -q
 python -m compileall -q app tests windows-agent
 ```
 
+The current suite is **86 tests**, all passing on Windows: contract/validation, pipeline and queue bounds, detector windows, database migrations (through schema v6), pagination/export, access control (roles, suppression, identity, throttle, end-to-end suppression), Windows-agent parsing and outbox recovery, UI regression checks, and SSH cursor portability. The same commands run in `.github/workflows/ci.yml`.
+
 Before production pilot, add and run: platform-specific capture/ETW/unified-log acceptance tests; Npcap/libpcap permission tests; field mapping tests for chosen SIEM/EDR/firewall providers; TLS/mTLS and secret-rotation tests; test-VLAN nftables apply/expiry/rollback tests; packet drop/queue backpressure/load tests at the target throughput; alert delivery/retry/dead-letter tests; DB backup/restore and migrations; browser-based keyboard/screen-reader flows; and precision/recall testing on an authorized representative dataset.
 
 ## Known limits and honest claims
 
-This delivery is a **single-node pilot candidate**: SQLite, one in-process bounded worker, standard HTTP ingestion, no multi-region control plane or clustered broker. It includes a limited Windows telemetry-agent source preview and heartbeat inventory, not complete endpoint coverage or managed response. It does not provide SSO/MFA/RBAC, central policy distribution, guaranteed notification delivery, a SIEM rules pack, packet decryption, CVE/IOC threat intelligence, calibrated anomaly learning, multi-tenant isolation, or vendor-specific cloud/network controls. Those are future integration/acceptance work, not implied features. Do not advertise packet throughput, “zero false negatives,” response speed, security certification, “all enterprise systems,” full endpoint protection, or automatic containment until measured on the exact target configuration.
+This delivery is a **single-node pilot candidate**: SQLite, one in-process bounded worker, standard HTTP ingestion, no multi-region control plane or clustered broker. It includes a limited Windows telemetry-agent source preview and heartbeat inventory, not complete endpoint coverage or managed response. It does not provide SSO/MFA or enterprise directory integration (roles are local token-based accounts), central policy distribution, guaranteed notification delivery, a SIEM rules pack, packet decryption, CVE/IOC threat intelligence, calibrated anomaly learning, multi-tenant isolation, or vendor-specific cloud/network controls. Those are future integration/acceptance work, not implied features. Do not advertise packet throughput, “zero false negatives,” response speed, security certification, “all enterprise systems,” full endpoint protection, or automatic containment until measured on the exact target configuration.
 
-The operator UI separates Overview, Investigations, Response, and Sensors & data. All counters and lists are derived from authenticated API results; empty states do not contain seeded incidents. Windows devices are listed only after a per-device configured agent sends a heartbeat; offline entries remain visible. This preview does not automatically discover browser/network users, deploy agents, manage mobile/TV endpoints, or issue remote endpoint commands. Any future action plane needs signed allow-listed actions, operator authorization, expiry, acknowledgements, and audit. Mobile and smart-TV integrations must use supported vendor/MDM management or authorized network telemetry rather than assuming a universal background agent.
+Suppression is not deletion: matching detections are still written to the audit trail, and removing a suppression restores alerts. The identity map is context only and never permits or blocks traffic. The ATT&CK field is a triage aid for the eight built-in rules, not a detection claim or a complete coverage map. Suppressions, identity entries, role changes, and responses all depend on the operator accounts being managed properly — a compromised admin token can tune the system, so token custody and rotation remain part of deployment security.
+
+The operator UI separates Overview, Investigations, Response, Sensors & data, and Tuning & identity. Action controls mirror the signed-in role: a viewer sees disabled triage and response buttons, and the API rejects the same action independently. All counters and lists are derived from authenticated API results; empty states do not contain seeded incidents. Windows devices are listed only after a per-device configured agent sends a heartbeat; offline entries remain visible. This preview does not automatically discover browser/network users, deploy agents, manage mobile/TV endpoints, or issue remote endpoint commands. Any future action plane needs signed allow-listed actions, operator authorization, expiry, acknowledgements, and audit. Mobile and smart-TV integrations must use supported vendor/MDM management or authorized network telemetry rather than assuming a universal background agent.

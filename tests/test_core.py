@@ -525,14 +525,20 @@ def test_schema_migration_adds_event_id_and_rejects_newer_versions(tmp_path):
     with db.connect() as conn:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(incidents)")}
         assert {"event_id", "action_operation", "action_actor", "action_expires_at"} <= columns
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 5
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
         assert {row[1] for row in conn.execute("PRAGMA table_info(endpoint_devices)")} == {
             "sensor_id", "platform", "hostname", "os_version", "agent_version", "first_seen", "last_seen"
+        }
+        assert {row[1] for row in conn.execute("PRAGMA table_info(suppressions)")} == {
+            "id", "rule_id", "match_field", "match_value", "reason", "created_by", "created_at", "expires_at"
+        }
+        assert {row[1] for row in conn.execute("PRAGMA table_info(asset_identity)")} == {
+            "ip", "owner", "asset", "location", "updated_at", "updated_by"
         }
 
     newer = tmp_path / "newer.sqlite3"
     future = sqlite3.connect(newer)
-    future.execute("PRAGMA user_version=6")
+    future.execute("PRAGMA user_version=7")
     future.close()
     with pytest.raises(RuntimeError, match="newer than this application supports"):
         Database(str(newer)).initialize()
@@ -850,8 +856,8 @@ def test_production_mode_does_not_expose_synthetic_routes(tmp_path):
 def test_dashboard_contains_no_demo_simulation_or_interpolated_html_fields():
     from pathlib import Path
     root = Path(__file__).parents[1] / "app" / "web"
-    js = (root / "app.js").read_text()
-    html = (root / "index.html").read_text()
+    js = (root / "app.js").read_text(encoding="utf-8")
+    html = (root / "index.html").read_text(encoding="utf-8")
     assert "/api/simulate" not in js and "simulate" not in js.lower()
     assert "innerHTML" not in js
     assert "textContent" in js

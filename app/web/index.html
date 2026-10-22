@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#101014">
   <title>CampusWatch | Security Operations</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23101014'/%3E%3Ctext x='32' y='42' font-family='monospace' font-size='26' fill='%23e4b76b' text-anchor='middle'%3ECW%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="/assets/styles.css">
   <script type="module" src="/assets/app.js"></script>
 </head>
@@ -15,6 +16,7 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true">CW</span><div><strong>CampusWatch</strong><span class="eyebrow">SECURITY OPERATIONS</span></div></div>
     <div class="top-actions">
       <span id="connection" class="status-pill offline" role="status"><span class="dot"></span><span>Offline</span></span>
+      <span id="operatorIdentity" class="operator-identity" hidden></span>
       <span id="organization" class="org-name">Organization</span>
       <button id="signOut" class="button secondary" type="button" hidden>Sign out</button>
     </div>
@@ -30,6 +32,7 @@
       <button class="nav-link" type="button" data-view="investigations"><span aria-hidden="true">⌕</span> Investigations <span id="navIncidentCount" class="nav-count">—</span></button>
       <button class="nav-link" type="button" data-view="response"><span aria-hidden="true">⌁</span> Response</button>
       <button class="nav-link" type="button" data-view="sensors"><span aria-hidden="true">⌘</span> Sensors &amp; data</button>
+        <button class="nav-link" type="button" data-view="tuning"><span aria-hidden="true">⚙</span> Tuning &amp; identity</button>
     </nav>
 
     <section id="overviewView" class="view-panel" data-view-panel="overview" aria-labelledby="pageTitle">
@@ -106,6 +109,18 @@ export CW_SENSOR_TOKEN="read-from-your-secret-manager"
       <article class="panel pipeline-panel"><div class="panel-heading"><div><p class="eyebrow">PROCESSING PIPELINE</p><h2>Queue and event processing</h2></div><span id="pipelineState" class="mode-badge">Checking…</span></div><div id="pipelineMetrics" class="pipeline-metrics"></div><p class="muted note">A successful HTTP 202 means the bounded in-memory queue accepted the batch; poll the authenticated receipt endpoint for processing outcome. It is not a durable broker acknowledgment.</p></article>
     </section>
 
+
+    <section id="tuningView" class="view-panel" data-view-panel="tuning" hidden aria-labelledby="pageTitle">
+      <div class="section-lead"><div><p class="eyebrow">DETECTION TUNING &amp; CONTEXT</p><h2>Tuning and campus identity</h2><p class="muted">Suppressions stop repeat incidents for a known rule and entity. The identity map attaches owner, asset, and location to an IP so investigations read in campus language instead of bare addresses.</p></div><span id="tuningMode" class="mode-badge">Checking…</span></div>
+      <div class="tuning-grid">
+        <article class="panel tuning-panel"><div class="panel-heading"><div><p class="eyebrow">SUPPRESSION RULES</p><h2>Active suppressions</h2><p class="muted small-copy">Suppressed detections are recorded in the audit trail but do not create incidents. Time-box suppressions wherever possible.</p></div><button id="reloadSuppressions" class="button secondary compact" type="button" disabled>Reload</button></div><div id="suppressionList" class="tuning-list"><p class="empty-card">Sign in to review suppression rules.</p></div></article>
+        <article class="panel tuning-panel"><div class="panel-heading"><div><p class="eyebrow">ASSET DIRECTORY</p><h2>Campus identity map</h2><p class="muted small-copy">Maintained by an administrator. Entries enrich incident reads only; they never block or allow traffic by themselves.</p></div><span id="identityCount" class="scope-label">—</span></div>
+          <form id="identityForm" class="identity-form" autocomplete="off"><label for="identityIp">IP address<input id="identityIp" name="identityIp" type="text" placeholder="10.20.1.7" required spellcheck="false"></label><label for="identityOwner">Owner<input id="identityOwner" name="identityOwner" type="text" placeholder="Nadia R." maxlength="120"></label><label for="identityAsset">Asset<input id="identityAsset" name="identityAsset" type="text" placeholder="FIN-WS-021" maxlength="120"></label><label for="identityLocation">Location<input id="identityLocation" name="identityLocation" type="text" placeholder="Hostel C / port 4" maxlength="120"></label><button id="identitySave" class="button primary" type="submit" disabled>Save mapping</button></form>
+          <div id="identityList" class="tuning-list"><p class="empty-card">Sign in to review the campus identity map.</p></div>
+        </article>
+      </div>
+    </section>
+
     <footer class="footer"><span>Telemetry is only as complete as configured sensors and network visibility. No alerts are synthesized.</span><span id="lastUpdated">Not connected</span></footer>
   </main>
 
@@ -129,6 +144,13 @@ export CW_SENSOR_TOKEN="read-from-your-secret-manager"
     </form>
   </dialog>
   <dialog id="confirmDialog" aria-labelledby="confirmTitle"><form id="confirmForm" method="dialog"><p class="eyebrow">NETWORK ACTION</p><h2 id="confirmTitle">Confirm action</h2><p id="confirmText" class="muted"></p><div class="dialog-actions"><button id="cancelConfirm" class="button secondary" type="button">Cancel</button><button id="acceptConfirm" class="button danger" type="submit">Continue</button></div></form></dialog>
+  <dialog id="suppressDialog" aria-labelledby="suppressTitle"><form id="suppressForm" method="dialog"><p class="eyebrow">TUNE DETECTION</p><h2 id="suppressTitle">Suppress matching alerts</h2><p class="muted">Suppression is scoped to one rule and one entity. Every change is written to the audit trail.</p>
+    <label for="suppressRule">Rule<input id="suppressRule" name="suppressRule" type="text" readonly></label>
+    <label for="suppressField">Match on<select id="suppressField" name="suppressField"><option value="source_ip">Source IP</option><option value="target">Target</option><option value="sensor_id">Sensor</option><option value="actor_mac">Actor MAC</option></select></label>
+    <label for="suppressValue">Value<input id="suppressValue" name="suppressValue" type="text" required spellcheck="false"></label>
+    <label for="suppressDuration">Duration<select id="suppressDuration" name="suppressDuration"><option value="60">1 hour</option><option value="480">8 hours</option><option value="1440">24 hours</option><option value="10080">7 days</option><option value="">No expiry (review weekly)</option></select></label>
+    <label for="suppressReason">Reason<input id="suppressReason" name="suppressReason" type="text" placeholder="Authorized vulnerability scanner" required maxlength="500"></label>
+    <p id="suppressError" class="form-error" role="alert"></p><div class="dialog-actions"><button id="cancelSuppress" class="button secondary" type="button">Cancel</button><button id="acceptSuppress" class="button primary" type="submit">Create suppression</button></div></form></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

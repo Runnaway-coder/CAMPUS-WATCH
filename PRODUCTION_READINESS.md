@@ -4,6 +4,20 @@
 
 The code is now structured as an **enterprise-neutral telemetry hub with explicit adapters**, not as an all-platform turnkey agent. That is the correct architecture for interoperability: standard event contracts and source-specific agents/integrations. The included local sensors are not portable evidence of coverage on every OS or network. A real system needs an approved deployment target, sensor inventory and enterprise integration choices. Those are external decisions/access, not assumptions to invent.
 
+## v1.1.0 update (2026-10-22)
+
+Implemented since the previous readiness review:
+
+- **Named accounts and roles** (`viewer`, `analyst`, `responder`, `admin`) enforced server-side, with the break-glass token retained as an admin fallback.
+- **Audit attribution** now records the authenticated username and role for triage, suppression, identity, and response changes.
+- **Suppression rules** scoped to a rule + entity with optional expiry; matching detections are audited rather than raised.
+- **Campus identity map** (IP → owner, asset, location) maintained by admins and applied to incident list/detail/export.
+- **ATT&CK context** for the eight built-in rules; upstream rules keep their own taxonomy.
+- **Sign-in throttling** and constant-time token comparison.
+- **CI** (lint, byte-compile, pytest, JS syntax) and a **86-test** suite on Windows.
+
+Still required before a production pilot (unchanged): SSO/MFA and directory integration, signed installer and secure update path, HTTPS deployment with real certificates, PostgreSQL plus a durable broker, load/recovery/restore testing, central audit shipping, privacy sign-off, and SOC runbooks. Local token RBAC is **not** a substitute for the identity-provider controls in Gate 3.
+
 ## Supported vs. not yet supported
 
 | Area | Present in this build | Requires additional work/validation |
@@ -15,7 +29,7 @@ The code is now structured as an **enterprise-neutral telemetry hub with explici
 | macOS endpoint events | Normalized ingestion contract | Unified Logging agent and platform-specific validation |
 | SIEM/NDR/EDR/firewall events | Generic `security.alert` and canonical v1 ingestion | Vendor connector, field mappings, retry/backfill, end-to-end test |
 | Wi-Fi monitoring | Scapy 802.11 decoders | Dedicated compatible monitor-mode radio, regulatory constraints, driver test |
-| Operator UI / audit | Protected UI and SQLite-backed single-node records | SSO/MFA, role model, central audit integration, browser acceptance |
+| Operator UI / audit | Protected UI, named local accounts with four roles, audited triage/suppression/identity/response actions, SQLite-backed single-node records, tuning and identity views | SSO/MFA, enterprise directory integration, central audit shipping, browser/accessibility acceptance |
 | Response | Linux nftables block/unblock, disabled/dry-run by default; persisted `PENDING` intent with absolute expiry, FULL-sync SQLite commits, restart/runtime-state-loss rehydration using remaining TTL; idempotent set membership checks | Real kernel ruleset/reboot/expiry/rollback and power-loss tests; firewall vendor APIs; Windows/macOS; routing/NAT review |
 | High availability | Bounded local queue; restartable single node | HA database, durable broker/outbox, clustering, failover, DR tests |
 
@@ -57,7 +71,7 @@ Before selecting a queue/database architecture, define target events/sec, bursts
 
 ## Architecture evolution path
 
-1. Extend the included event/schema v5 migration discipline and publish contract tests/SDK samples.
+1. Extend the included event/schema v6 migration discipline and publish contract tests/SDK samples.
 2. Add source adapters as independently deployable least-privilege agents, not by broadening the dashboard process's privileges.
 3. Move incident delivery to a transactional outbox; choose PostgreSQL and durable broker only after concurrency/HA needs are agreed.
 4. Introduce tenant/org boundaries and RBAC before multi-organization hosting.

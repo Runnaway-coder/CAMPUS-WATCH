@@ -65,3 +65,23 @@
 
 .endpoint-pagination{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-top:.9rem;padding-top:.8rem;border-top:1px solid var(--line)}.endpoint-pagination>div{display:flex;gap:.5rem}.endpoint-pagination .compact{padding:.45rem .75rem;font-size:.75rem}
 @media(max-width:520px){.endpoint-pagination{align-items:stretch;flex-direction:column}.endpoint-pagination>div{justify-content:space-between}.endpoint-pagination .button{flex:1}}
+
+/* --- Tuning & identity (v1.1.0) --- */
+.operator-identity{display:inline-flex;align-items:center;gap:.4rem;border:1px solid #4b4149;border-radius:999px;padding:.3rem .65rem;color:#e2d6c6;font:.68rem var(--mono)}
+.operator-identity strong{color:var(--gold);font-weight:600}
+.tuning-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:.9rem}
+.tuning-panel{padding:1.1rem;min-width:0}
+.tuning-list{display:grid;gap:.55rem;margin-top:.6rem;max-height:430px;overflow:auto}
+.tuning-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.7rem;align-items:center;padding:.7rem .8rem;border:1px solid var(--line);border-radius:10px;background:#17171c}
+.tuning-row strong{display:block;font:.78rem var(--mono);overflow-wrap:anywhere}
+.tuning-row small{display:block;margin-top:.25rem;color:var(--muted);font-size:.65rem;overflow-wrap:anywhere}
+.tuning-row .button{white-space:nowrap}
+.identity-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem;margin:.8rem 0 .2rem;padding:.85rem;border:1px solid var(--line);border-radius:10px;background:#141419}
+.identity-form label{display:grid;gap:.3rem;color:var(--muted);font-size:.66rem;text-transform:uppercase;letter-spacing:.07em}
+.identity-form input{height:38px;font-size:.76rem}
+.identity-form input:disabled,.identity-form button:disabled{opacity:.55}
+.identity-form .button{grid-column:1/-1;height:38px}
+dialog select{width:100%;background:#111116;border:1px solid #4a4650;border-radius:8px;color:var(--text);padding:.7rem}
+dialog input[readonly]{color:var(--muted)}
+@media(max-width:900px){.tuning-grid{grid-template-columns:1fr}}
+@media(max-width:620px){.identity-form{grid-template-columns:1fr}}

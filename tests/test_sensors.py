@@ -97,7 +97,7 @@ def test_ssh_log_cursor_retries_and_resumes_after_restart(tmp_path):
     assert sensor.health()["cursor_resets"] == 1
     sensor.stop()
     saved = json.loads(cursor.read_text(encoding="utf-8"))
-    assert saved["offset"] == len(replacement) and saved["generation"] == 1
+    assert saved["offset"] == log.stat().st_size and saved["generation"] == 1
 
     replayed = []
     resumed = SSHAuthLogSensor("sensor-1", str(log), lambda event: replayed.append(event) or True, str(cursor))

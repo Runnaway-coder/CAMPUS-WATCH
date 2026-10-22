@@ -12,6 +12,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+OPERATOR_ROLES = ("viewer", "analyst", "responder", "admin")
+
 
 def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
@@ -61,6 +63,28 @@ def _sensor_source_types() -> dict[str, tuple[str, ...]]:
     return {key: tuple(sources) for key, sources in value.items()}
 
 
+def _operator_users() -> dict[str, dict[str, str]]:
+    """Optional per-person operator accounts: {"alice": {"token": "...", "role": "analyst"}}."""
+    raw = os.getenv("CW_USERS_JSON", "{}")
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("CW_USERS_JSON must be a JSON object") from exc
+    if not isinstance(value, dict):
+        raise ValueError("CW_USERS_JSON must map usernames to {token, role}")
+    result: dict[str, dict[str, str]] = {}
+    for username, entry in value.items():
+        if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", username):
+            raise ValueError("CW_USERS_JSON usernames must be 1-64 safe ASCII characters")
+        if not isinstance(entry, dict) or not isinstance(entry.get("token"), str):
+            raise ValueError(f"CW_USERS_JSON entry for {username} must contain a string token")
+        role = entry.get("role", "viewer")
+        if role not in OPERATOR_ROLES:
+            raise ValueError(f"CW_USERS_JSON role for {username} must be one of {', '.join(OPERATOR_ROLES)}")
+        result[username] = {"token": entry["token"], "role": role}
+    return result
+
+
 @dataclass(frozen=True)
 class Settings:
     production: bool = field(default_factory=lambda: _bool("CW_PRODUCTION"))
@@ -68,6 +92,10 @@ class Settings:
     database: str = field(default_factory=lambda: os.getenv("CW_DATABASE", "./data/campuswatch.sqlite3"))
     node_id: str = field(default_factory=lambda: os.getenv("CW_NODE_ID", "sensor-node"))
     operator_token: str = field(default_factory=lambda: os.getenv("CW_OPERATOR_TOKEN", ""))
+    operator_users: dict[str, dict[str, str]] = field(default_factory=_operator_users)
+    auth_max_attempts: int = field(default_factory=lambda: int(os.getenv("CW_AUTH_MAX_ATTEMPTS", "5")))
+    auth_window_seconds: int = field(default_factory=lambda: int(os.getenv("CW_AUTH_WINDOW_SECONDS", "300")))
+    auth_lockout_seconds: int = field(default_factory=lambda: int(os.getenv("CW_AUTH_LOCKOUT_SECONDS", "300")))
     sensor_tokens: dict[str, str] = field(default_factory=_sensor_tokens)
     sensor_source_types: dict[str, tuple[str, ...]] = field(default_factory=_sensor_source_types)
     trusted_response_sensor_ids: tuple[str, ...] = field(default_factory=lambda: _csv("CW_TRUSTED_RESPONSE_SENSOR_IDS"))
@@ -134,11 +162,22 @@ class Settings:
         minimum_sensor_length = 32 if self.production else 16
         if any(len(token) < minimum_sensor_length for token in self.sensor_tokens.values()):
             raise ValueError(f"Every sensor token must contain at least {minimum_sensor_length} characters")
+        if any(len(user["token"]) < minimum_operator_length for user in self.operator_users.values()):
+            raise ValueError(f"Every CW_USERS_JSON token must contain at least {minimum_operator_length} characters")
+        if len({user["token"] for user in self.operator_users.values()}) != len(self.operator_users):
+            raise ValueError("Operator account tokens must be unique")
+        if any(user["token"] == self.operator_token for user in self.operator_users.values()):
+            raise ValueError("Operator account tokens must differ from the break-glass operator token")
+        if not 1 <= self.auth_max_attempts <= 100 or not 1 <= self.auth_window_seconds <= 86_400 \
+                or not 1 <= self.auth_lockout_seconds <= 86_400:
+            raise ValueError("Authentication throttle settings are outside supported bounds")
         sensor_secrets = tuple(self.sensor_tokens.values())
         if len(set(sensor_secrets)) != len(sensor_secrets):
             raise ValueError("Sensor credentials must be unique; never share one token between sensors")
         if self.operator_token in sensor_secrets:
             raise ValueError("Operator and sensor credentials must be different")
+        if set(sensor_secrets) & {user["token"] for user in self.operator_users.values()}:
+            raise ValueError("Sensor and operator-account credentials must be different")
         if self.local_sensor_ids & set(self.sensor_tokens):
             raise ValueError("The local SSH sensor ID must not reuse a remote sensor token ID")
         known_sensor_ids = set(self.sensor_tokens) | self.local_sensor_ids

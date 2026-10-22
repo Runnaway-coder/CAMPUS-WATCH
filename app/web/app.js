@@ -5,6 +5,8 @@ const state = {
   deviceCursors: [null], deviceNextCursor: null, deviceHasMore: false,
   ws: null, reconnectTimer: null, reconnectDelay: 1000,
   pollTimer: null, refreshTimer: null, pendingAction: null, connected: false, refreshing: false,
+  incidentSignature: '', detailSignature: '', role: '', username: '', permissions: [], pendingSuppression: null,
+  tuningLoaded: false, suppressions: [], identities: [],
   view: 'overview'
 };
 const loginDialog = $('loginDialog');
@@ -13,7 +15,8 @@ const pageCopy = {
   overview: ['Security overview', 'Observe authenticated telemetry, investigate evidence, and review controlled response actions.'],
   investigations: ['Investigations', 'Triage real detections with source provenance, evidence, history, and safe operator actions.'],
   response: ['Response center', 'Review actual persisted response state. Enforcement remains governed by server configuration.'],
-  sensors: ['Sensors & data', 'Inspect collection health and connect an authorized telemetry source. No sample alerts are created.']
+  sensors: ['Sensors & data', 'Inspect collection health and connect an authorized telemetry source. No sample alerts are created.'],
+  tuning: ['Tuning & identity', 'Suppress known-noise detections and attach campus owner, asset, and location context to addresses.']
 };
 loginDialog.addEventListener('cancel', (event) => event.preventDefault());
 
@@ -74,7 +77,22 @@ function setView(view, focus = false) {
   });
   $('pageTitle').textContent = pageCopy[view][0];
   $('pageSubtitle').textContent = pageCopy[view][1];
+  if (view === 'tuning' && state.token) loadTuning();
   if (focus) $('pageTitle').focus({preventScroll: true});
+}
+function can(permission) {
+  return state.permissions.includes(permission);
+}
+function renderIdentity() {
+  const node = $('operatorIdentity');
+  if (!state.token) {
+    node.hidden = true;
+    node.textContent = '';
+    return;
+  }
+  node.hidden = false;
+  node.textContent = `${state.username || 'operator'} · ${state.role || 'admin'}`;
+  node.title = `Signed in as ${state.username || 'operator'} (${state.role || 'admin'})`;
 }
 function showLogin(message = '') {
   $('loginError').textContent = message;
@@ -112,19 +130,31 @@ function clearSession() {
   state.total = 0;
   state.pendingAction = null;
   state.refreshing = false;
+  state.incidentSignature = '';
+  state.detailSignature = '';
+  state.role = '';
+  state.username = '';
+  state.permissions = [];
+  state.pendingSuppression = null;
+  state.tuningLoaded = false;
+  state.suppressions = [];
+  state.identities = [];
   closeSocket();
   window.clearTimeout(state.refreshTimer);
   window.clearInterval(state.pollTimer);
   state.refreshTimer = null;
   state.pollTimer = null;
   if ($('confirmDialog').open) $('confirmDialog').close();
+  if ($('suppressDialog').open) $('suppressDialog').close();
   $('incidentRows').replaceChildren(emptyRow('Sign in to load operational data.', 6));
   $('responseRows').replaceChildren(emptyRow('Sign in to load response actions.', 6));
   $('activityFeed').replaceChildren(emptyMessage('Sign in to load recent incidents.'));
   $('detailTitle').textContent = 'Select an incident';
   $('detailBody').replaceChildren();
   ['metricTotal', 'metricActive', 'metricHigh', 'metricApplied', 'responseApplied', 'responsePending', 'responseFailed', 'responseExpiring', 'navIncidentCount', 'localSensorCount'].forEach((id) => { $(id).textContent = '—'; });
-  ['refresh', 'export', 'statusFilter', 'severityFilter', 'incidentSearch', 'previousPage', 'nextPage', 'copyEndpoint', 'copyExample', 'endpointPrevious', 'endpointNext'].forEach((id) => { $(id).disabled = true; });
+  ['refresh', 'export', 'statusFilter', 'severityFilter', 'incidentSearch', 'previousPage', 'nextPage', 'copyEndpoint', 'copyExample', 'endpointPrevious', 'endpointNext', 'reloadSuppressions', 'identitySave'].forEach((id) => { $(id).disabled = true; });
+  ['identityIp', 'identityOwner', 'identityAsset', 'identityLocation'].forEach((id) => { $(id).disabled = true; });
+  renderIdentity();
   $('healthPanel').replaceChildren(Object.assign(document.createElement('span'), {textContent: 'Waiting for authenticated connection…'}));
   $('sensorCards').replaceChildren(emptyMessage('Sign in to inspect configured sensors.'));
   $('endpointDevices').replaceChildren(emptyMessage('Sign in to load managed endpoint inventory.'));
@@ -132,6 +162,10 @@ function clearSession() {
   $('pipelineSummary').replaceChildren();
   $('workflowSteps').replaceChildren();
   $('severityBars').replaceChildren();
+  $('tuningMode').textContent = 'Not connected';
+  $('identityCount').textContent = '—';
+  $('suppressionList').replaceChildren(emptyMessage('Sign in to review suppression rules.'));
+  $('identityList').replaceChildren(emptyMessage('Sign in to review the campus identity map.'));
   $('firewallMode').textContent = 'Not connected';
   $('sensorCoverage').textContent = 'Not connected';
   $('pipelineState').textContent = 'Not connected';
@@ -197,12 +231,24 @@ function filteredIncidents() {
     if (severity && incident.severity !== severity) return false;
     if (!query) return true;
     return [incident.id, incident.event_id, incident.title, incident.rule_id, incident.source_ip,
-      incident.actor_mac, incident.sensor_id, incident.source_type, incident.evidence, incident.target, incident.action]
+      incident.actor_mac, incident.sensor_id, incident.source_type, incident.evidence, incident.target, incident.action,
+      incident.source_identity?.owner, incident.source_identity?.asset, incident.source_identity?.location]
       .some((value) => String(value ?? '').toLowerCase().includes(query));
   });
 }
-function renderIncidents() {
+function incidentSignature() {
+  return filteredIncidents().map((incident) => [incident.id, incident.status, incident.action,
+    incident.updated_at, incident.severity, incident.source_ip, incident.target].join(':')).join('|');
+}
+function renderIncidents(force = false) {
   const body = $('incidentRows');
+  const signature = incidentSignature();
+  // Polling must not detach a row the operator is reading, clicking, or navigating by keyboard.
+  if (!force && (signature === state.incidentSignature || document.querySelector('dialog[open]'))) return;
+  const active = document.activeElement;
+  const focusIncident = active?.closest?.('[data-incident-id]')?.dataset.incidentId || null;
+  const restoreFocus = active?.tagName === 'BUTTON' || active?.tagName === 'TR';
+  state.incidentSignature = signature;
   body.replaceChildren();
   const rows = filteredIncidents();
   if (!state.incidents.length) {
@@ -231,14 +277,22 @@ function renderIncidents() {
       detection.append(makeElement('span', 'table-subtitle mono', incident.rule_id || 'Unknown rule'));
       row.append(detection);
       row.append(makeElement('td', 'mono entity-cell', incident.source_ip || incident.actor_mac || 'Unattributed'));
+      const entityCell = row.lastChild;
+      if (incident.source_identity?.asset || incident.source_identity?.owner) {
+        entityCell.append(makeElement('span', 'table-subtitle', incident.source_identity.asset || incident.source_identity.owner));
+      }
       const status = makeElement('td', `status-${String(incident.status || '').toLowerCase()}`, incident.status || 'UNKNOWN');
       row.append(status, makeElement('td', 'mono time-cell', formatRelative(incident.observed_at || incident.created_at)));
       body.append(row);
     }
   }
   setMessage(`${rows.length} shown from ${state.incidents.length} incident(s) on this page.`);
+  if (restoreFocus && focusIncident) {
+    const target = body.querySelector(`[data-incident-id="${focusIncident}"]`);
+    if (target) target.focus({preventScroll: true});
+  }
 }
-async function openIncident(id) {
+async function openIncident(id, force = false) {
   const generation = state.sessionGeneration;
   state.selectedId = Number(id);
   $('detailTitle').textContent = `INC-${String(id).padStart(5, '0')}`;
@@ -250,6 +304,10 @@ async function openIncident(id) {
       api(`/api/incidents/${encodeURIComponent(id)}/audit`)
     ]);
     if (generation !== state.sessionGeneration || Number(id) !== state.selectedId) return;
+    const detailSignature = [incident.id, incident.status, incident.action, incident.updated_at,
+      incident.action_expires_at, audit.length, audit[0]?.id ?? 0].join(':');
+    if (!force && (detailSignature === state.detailSignature || document.querySelector('dialog[open]'))) return;
+    state.detailSignature = detailSignature;
     $('detailTitle').textContent = `INC-${String(incident.id).padStart(5, '0')} · ${incident.title}`;
     $('detailHint').textContent = 'Investigation context is derived from the persisted event and operator audit records.';
     const detail = $('detailBody');
@@ -272,14 +330,40 @@ async function openIncident(id) {
       'Current action': incident.action,
       'Action expiry': formatTime(incident.action_expires_at)
     })) setDetailItem(grid, label, value);
+    for (const [prefix, identity] of [['Source', incident.source_identity], ['Target', incident.target_identity]]) {
+      if (!identity) continue;
+      if (identity.owner) setDetailItem(grid, `${prefix} owner`, identity.owner);
+      if (identity.asset) setDetailItem(grid, `${prefix} asset`, identity.asset);
+      if (identity.location) setDetailItem(grid, `${prefix} location`, identity.location);
+    }
+    if (incident.mitre) {
+      setDetailItem(grid, 'ATT&CK tactic', incident.mitre.tactic);
+      setDetailItem(grid, 'ATT&CK technique', `${incident.mitre.technique} (${incident.mitre.technique_id})`);
+    }
     detail.append(grid);
     const evidence = makeElement('section', 'evidence-section');
     evidence.append(makeElement('h3', '', 'Observed evidence'));
     evidence.append(makeElement('p', 'evidence-block', incident.evidence || 'No evidence text was persisted for this incident.'));
     detail.append(evidence);
     const actions = makeElement('div', 'detail-actions');
-    if (incident.status === 'OPEN') actions.append(actionButton('acknowledge', 'Acknowledge', 'secondary'));
-    if (incident.status !== 'CLOSED') actions.append(actionButton('close', 'Close incident', 'secondary'));
+    const triageAllowed = can('triage');
+    const roleNote = (button) => {
+      button.disabled = true;
+      button.title = `Your role (${state.role || 'unknown'}) is not permitted to do this.`;
+    };
+    if (incident.status === 'OPEN') {
+      const acknowledge = actionButton('acknowledge', 'Acknowledge', 'secondary');
+      if (!triageAllowed) roleNote(acknowledge);
+      actions.append(acknowledge);
+    }
+    if (incident.status !== 'CLOSED') {
+      const close = actionButton('close', 'Close incident', 'secondary');
+      if (!triageAllowed) roleNote(close);
+      actions.append(close);
+    }
+    const suppress = actionButton('suppress', 'Suppress alerts like this', 'secondary');
+    if (!can('suppress')) roleNote(suppress);
+    actions.append(suppress);
     if (incident.source_ip) {
       const enforcementDisabled = !state.health || ['disabled', 'unavailable', 'failed'].includes(String(state.health.firewall?.state || '').toLowerCase());
       const block = actionButton('block', 'Block source IP', 'danger');
@@ -289,6 +373,9 @@ async function openIncident(id) {
         unblock.disabled = true;
         block.title = 'Network enforcement is disabled or unavailable in this server configuration.';
         unblock.title = block.title;
+      } else if (!can('respond')) {
+        roleNote(block);
+        roleNote(unblock);
       }
       actions.append(block, unblock);
     }
@@ -558,14 +645,94 @@ function renderOverview() {
   renderWorkflow();
   if (state.health) renderHealth(state.health);
 }
-function renderAll() {
+function renderAll(force = false) {
   renderOverview();
-  renderIncidents();
+  renderIncidents(force);
   if (state.health) {
     renderSensors(state.health);
     renderEndpointDevices();
     renderResponse(state.incidents);
   }
+  if (state.tuningLoaded) renderTuning();
+}
+async function loadTuning(notify = false) {
+  if (!state.token) return;
+  try {
+    const [suppressions, identities] = await Promise.all([api('/api/suppressions'), api('/api/identity')]);
+    state.suppressions = Array.isArray(suppressions?.suppressions) ? suppressions.suppressions : [];
+    state.identities = Array.isArray(identities?.entries) ? identities.entries : [];
+    state.tuningLoaded = true;
+    renderTuning();
+  } catch (error) {
+    $('tuningMode').textContent = 'Unavailable';
+    if (notify) showToast(`Unable to load tuning data: ${error.message}`, 'error');
+  }
+}
+function renderTuning() {
+  const list = $('suppressionList');
+  list.replaceChildren();
+  $('tuningMode').textContent = `${state.suppressions.length} suppression(s) · ${state.identities.length} identity entr${state.identities.length === 1 ? 'y' : 'ies'}`;
+  $('identityCount').textContent = String(state.identities.length);
+  if (!state.suppressions.length) {
+    list.append(emptyMessage('No suppressions are active. Use "Suppress alerts like this" inside an investigation to add one.'));
+  }
+  for (const rule of state.suppressions) {
+    const row = makeElement('div', 'tuning-row');
+    const copy = makeElement('div');
+    copy.append(makeElement('strong', '', `${rule.rule_id} · ${rule.match_field}=${rule.match_value}`));
+    copy.append(makeElement('small', '', rule.expires_at ? `Expires ${formatTime(rule.expires_at)} · ${rule.reason}` : `No expiry · ${rule.reason}`));
+    copy.append(makeElement('small', '', `Created by ${rule.created_by} · ${formatTime(rule.created_at)}`));
+    const remove = makeElement('button', 'button secondary compact', 'Remove');
+    remove.type = 'button';
+    remove.dataset.suppressionId = String(rule.id);
+    remove.disabled = !can('suppress');
+    if (remove.disabled) remove.title = 'Your role cannot change suppressions.';
+    row.append(copy, remove);
+    list.append(row);
+  }
+  const identities = $('identityList');
+  identities.replaceChildren();
+  if (!state.identities.length) {
+    identities.append(emptyMessage('No identity mappings yet. Add an IP to attach an owner, asset, and location.'));
+  }
+  for (const entry of state.identities) {
+    const row = makeElement('div', 'tuning-row');
+    const copy = makeElement('div');
+    copy.append(makeElement('strong', '', entry.ip));
+    copy.append(makeElement('small', '', [entry.owner, entry.asset, entry.location].filter(Boolean).join(' · ') || 'No details recorded'));
+    copy.append(makeElement('small', '', `Updated by ${entry.updated_by} · ${formatTime(entry.updated_at)}`));
+    const remove = makeElement('button', 'button secondary compact', 'Remove');
+    remove.type = 'button';
+    remove.dataset.identityIp = entry.ip;
+    remove.disabled = !can('admin');
+    if (remove.disabled) remove.title = 'Only administrators can change the identity map.';
+    row.append(copy, remove);
+    identities.append(row);
+  }
+  const admin = can('admin');
+  ['identityIp', 'identityOwner', 'identityAsset', 'identityLocation', 'identitySave'].forEach((id) => { $(id).disabled = !admin; });
+  $('reloadSuppressions').disabled = false;
+}
+function openSuppressDialog(incident) {
+  if (!incident) return;
+  const field = incident.source_ip ? 'source_ip' : incident.target ? 'target' : 'sensor_id';
+  const value = field === 'source_ip' ? incident.source_ip : field === 'target' ? incident.target : incident.sensor_id;
+  state.pendingSuppression = incident;
+  $('suppressRule').value = incident.rule_id || '';
+  $('suppressField').value = field;
+  $('suppressValue').value = value || '';
+  $('suppressDuration').value = '1440';
+  $('suppressReason').value = '';
+  $('suppressError').textContent = '';
+  $('suppressDialog').showModal();
+  window.setTimeout(() => $('suppressReason').focus(), 0);
+}
+function suppressionValueFor(incident, field) {
+  if (!incident) return '';
+  if (field === 'source_ip') return incident.source_ip || '';
+  if (field === 'target') return incident.target || '';
+  if (field === 'sensor_id') return incident.sensor_id || '';
+  return incident.actor_mac || '';
 }
 async function refreshData({quiet = false} = {}) {
   if (!state.token || state.refreshing) return;
@@ -603,7 +770,7 @@ async function refreshData({quiet = false} = {}) {
     state.deviceNextCursor = inventory?.next_cursor || null;
     state.deviceHasMore = Boolean(inventory?.has_more && state.deviceNextCursor);
     $('organization').textContent = health.organization || 'Organization';
-    renderAll();
+    renderAll(!quiet);
     $('pageLabel').textContent = `Page ${state.incidentPage + 1} · ${incidents.length} loaded · ${state.total} in status filter`;
     $('previousPage').disabled = state.incidentPage <= 0;
     $('nextPage').disabled = !state.incidentHasMore;
@@ -614,7 +781,7 @@ async function refreshData({quiet = false} = {}) {
     $('incidentSearch').disabled = false;
     $('lastUpdated').textContent = `Updated ${new Date().toLocaleTimeString()}`;
     $('incidentRows').setAttribute('aria-busy', 'false');
-    if (state.selectedId && incidents.some((incident) => incident.id === state.selectedId)) await openIncident(state.selectedId);
+    if (state.selectedId && incidents.some((incident) => incident.id === state.selectedId)) await openIncident(state.selectedId, !quiet);
     if (!quiet) setMessage(`${filteredIncidents().length} shown from ${incidents.length} incident(s) on this page.`);
   } catch (error) {
     $('incidentRows').setAttribute('aria-busy', 'false');
@@ -717,6 +884,10 @@ async function exportData() {
   } catch (error) { showToast(error.message, 'error'); }
 }
 async function doAction(action, id) {
+  if (action === 'suppress') {
+    openSuppressDialog(state.incidents.find((incident) => String(incident.id) === String(id)));
+    return;
+  }
   const labels = {
     block: 'Block the attributed source IP using the configured adapter?',
     unblock: 'Remove all CampusWatch blocks for this source IP across active and pending incidents?',
@@ -759,11 +930,16 @@ $('loginForm').addEventListener('submit', async (event) => {
     const body = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(body.detail || 'Unable to authenticate');
     state.token = candidate;
+    state.username = body.username || 'operator';
+    state.role = body.role || 'admin';
+    state.permissions = Array.isArray(body.permissions) ? body.permissions : ['read'];
+    renderIdentity();
     tokenInput.value = '';
     loginDialog.close();
     $('signOut').hidden = false;
     ['refresh', 'export', 'statusFilter', 'severityFilter', 'incidentSearch'].forEach((id) => { $(id).disabled = false; });
     await refreshData();
+    await loadTuning();
     await connectSocket();
     startPolling();
   } catch (error) {
@@ -838,6 +1014,73 @@ $('confirmForm').addEventListener('submit', async (event) => {
 });
 $('copyEndpoint').addEventListener('click', () => copyText($('eventEndpoint').textContent, 'Ingestion endpoint copied.'));
 $('copyExample').addEventListener('click', () => copyText($('curlExample').textContent, 'Onboarding snippet copied.'));
+$('reloadSuppressions').addEventListener('click', () => loadTuning(true));
+$('suppressField').addEventListener('change', () => {
+  $('suppressValue').value = suppressionValueFor(state.pendingSuppression, $('suppressField').value);
+});
+$('cancelSuppress').addEventListener('click', () => {
+  state.pendingSuppression = null;
+  $('suppressDialog').close();
+});
+$('suppressDialog').addEventListener('cancel', () => { state.pendingSuppression = null; });
+$('suppressForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const incident = state.pendingSuppression;
+  if (!incident) { $('suppressDialog').close(); return; }
+  const duration = $('suppressDuration').value;
+  const body = {
+    rule_id: $('suppressRule').value.trim(),
+    match_field: $('suppressField').value,
+    match_value: $('suppressValue').value.trim(),
+    reason: $('suppressReason').value.trim()
+  };
+  if (duration) body.duration_minutes = Number(duration);
+  try {
+    await api('/api/suppressions', {method: 'POST', body: JSON.stringify(body)});
+    $('suppressError').textContent = '';
+    state.pendingSuppression = null;
+    $('suppressDialog').close();
+    showToast('Suppression created; matching detections are audited but not raised.', 'success');
+    await loadTuning(true);
+  } catch (error) {
+    $('suppressError').textContent = error.message;
+  }
+});
+$('suppressionList').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-suppression-id]');
+  if (!button || button.disabled) return;
+  if (!window.confirm('Remove this suppression? New matching detections will create incidents again.')) return;
+  try {
+    await api(`/api/suppressions/${encodeURIComponent(button.dataset.suppressionId)}`, {method: 'DELETE'});
+    showToast('Suppression removed.', 'success');
+    await loadTuning(true);
+  } catch (error) { showToast(error.message, 'error'); }
+});
+$('identityForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const ip = $('identityIp').value.trim();
+  try {
+    await api(`/api/identity/${encodeURIComponent(ip)}`, {
+      method: 'PUT',
+      body: JSON.stringify({owner: $('identityOwner').value.trim(), asset: $('identityAsset').value.trim(),
+        location: $('identityLocation').value.trim()})
+    });
+    $('identityForm').reset();
+    showToast('Identity mapping saved.', 'success');
+    await loadTuning(true);
+    if (state.selectedId) await openIncident(state.selectedId, true);
+  } catch (error) { showToast(error.message, 'error'); }
+});
+$('identityList').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-identity-ip]');
+  if (!button || button.disabled) return;
+  try {
+    await api(`/api/identity/${encodeURIComponent(button.dataset.identityIp)}`, {method: 'DELETE'});
+    showToast('Identity mapping removed.', 'success');
+    await loadTuning(true);
+    if (state.selectedId) await openIncident(state.selectedId, true);
+  } catch (error) { showToast(error.message, 'error'); }
+});
 window.addEventListener('beforeunload', () => { closeSocket(); state.token = ''; });
 clearSession();
 showLogin();
