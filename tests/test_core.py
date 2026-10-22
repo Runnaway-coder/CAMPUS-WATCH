@@ -720,9 +720,15 @@ def test_sensor_event_ingest_requires_credential_matches_sensor_and_is_async(tmp
         response = client.post("/api/v1/events", json=body, headers=headers)
         assert response.status_code == 202
         assert response.json()["accepted"] == 1
-        time.sleep(.05)
         receipt_url = f"/api/v1/events/{response.json()['accepted_event_ids'][0]}/receipt"
-        assert client.get(receipt_url, headers=headers).json()["status"] == "processed"
+        deadline = time.monotonic() + 2
+        while True:
+            receipt = client.get(receipt_url, headers=headers).json()
+            if receipt["status"] == "processed":
+                break
+            if time.monotonic() >= deadline:
+                pytest.fail(f"event receipt did not reach processed: {receipt}")
+            time.sleep(.05)
         receipt_batch = client.post("/api/v1/events/receipts",
                                     json={"event_ids": response.json()["accepted_event_ids"]}, headers=headers)
         assert receipt_batch.status_code == 200
